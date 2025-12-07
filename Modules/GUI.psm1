@@ -845,86 +845,92 @@ class GUI {
         }
         
         [void]WireEventHandlers() {
+                # Add Cancel button event handler and cancellation flag for bulk operations
+                $script:BulkCancelFlag = $null
+                if ($this.Window.CancelBulk) {
+                        $this.Window.CancelBulk.add_Click({
+                                if ($script:BulkCancelFlag) {
+                                        $script:BulkCancelFlag.Cancelled = $true
+                                        $gui.WriteSafeLog("Bulk operation cancelled by user.", "WARNING")
+                                }
+                        }.GetNewClosure())
+                }
                 # Capture $this for use in closures
                 $gui = $this
                 
                 # Provider selection changed event
                 $this.Window.ProviderSelect.add_SelectionChanged({
-                        $selectedProvider = $gui.Window.ProviderSelect.SelectedItem.Content
-                        if ($selectedProvider) {
-                                $gui.WriteSafeLog("Provider selected: $selectedProvider", "INFO")
-                                
-                                # Re-enable voice controls
-                                # Voice, Language, Format, Quality controls are now dynamic; enablement handled via VoiceOptionsPanel
-                                
-                                # Reset credentials status when provider changes
-                                if ($gui.Window.CredentialsStatus) {
-                                        $gui.Window.CredentialsStatus.Text = "Not Connected"
-                                        $gui.Window.CredentialsStatus.Foreground = "#FFFF6B6B"
-                                }
-                                
-                                # Check if provider has configuration and show/hide ConfigurationStatus
-                                if ($gui.Window.ConfigurationStatus) {
-                                        $providerInstance = Get-TTSProvider -ProviderName $selectedProvider
-                                        $hasConfig = $false
-                                        
-                                        # Check provider instance configuration
-                                        if ($providerInstance -and $providerInstance.Configuration -and $providerInstance.Configuration.Count -gt 0) {
-                                                $hasConfig = $true
-                                        } else {
-                                                # Check config.json
-                                                try {
-                                                        $configPath = Join-Path $PSScriptRoot "..\config.json"
-                                                        if (Test-Path $configPath) {
-                                                                $savedConfig = Get-Content $configPath -Raw | ConvertFrom-Json
-                                                                if ($savedConfig.ProviderConfigurations -and $savedConfig.ProviderConfigurations.$selectedProvider) {
-                                                                        $hasConfig = $true
-                                                                }
-                                                        }
-                                                } catch {
-                                                        # If error reading config, assume not configured
+                    $providerItem = $gui.Window.ProviderSelect.SelectedItem
+                    $selectedProvider = $providerItem.Tag
+                    $displayName = $providerItem.Content
+                    if ($selectedProvider) {
+                        $gui.WriteSafeLog("Provider selected: $displayName", "INFO")
+                        # Re-enable voice controls
+                        # Voice, Language, Format, Quality controls are now dynamic; enablement handled via VoiceOptionsPanel
+                        # Reset credentials status when provider changes
+                        if ($gui.Window.CredentialsStatus) {
+                            $this.Window.ResetConfig.add_Click({
+                                $result = [System.Windows.MessageBox]::Show(
+                                    "Are you sure you want to reset all configuration to defaults?`nThis will clear all current settings.",
+                                    "Reset Configuration",
+                                    [System.Windows.MessageBoxButton]::YesNo,
+                                    [System.Windows.MessageBoxImage]::Question
+                                )
+                                if ($result -eq [System.Windows.MessageBoxResult]::Yes) {
+                                    try {
+                                        # Reset provider selection
+                                        $gui.Window.ProviderSelect.SelectedIndex = -1
+                                        # Clear dynamic voice options
+                                        $voicePanel = $gui.Window.FindName('VoiceOptionsPanel')
+                                        if ($null -ne $voicePanel) {
+                                            $voicePanel.Children.Clear()
+                                        }
+                                        # Clear provider configurations
+                                        $providers = Get-AvailableTTSProviders
+                                        if ($providers) {
+                                            foreach ($providerName in $providers) {
+                                                $providerInstance = Get-TTSProvider -ProviderName $providerName
+                                                if ($providerInstance -and $providerInstance.Configuration) {
+                                                    $providerInstance.Configuration = @{}
                                                 }
+                                            }
                                         }
-                                        
-                                        # Show/hide the warning label
-                                        if ($hasConfig) {
-                                                $gui.Window.ConfigurationStatus.Visibility = [System.Windows.Visibility]::Collapsed
-                                        } else {
-                                                $gui.Window.ConfigurationStatus.Visibility = [System.Windows.Visibility]::Visible
+                                        # Clear activity log
+                                        if ($gui.Window.LogOutput) {
+                                            $gui.Window.LogOutput.Text = ""
                                         }
-                                }
-                                
-                                # Clear voice options when provider changes - they will be populated after successful connection
-                                $gui.ClearVoiceOptions()
-                        }
-                }.GetNewClosure())
-                
-                # Configure button event
-                if ($this.Window.Configure) {
-                        $this.Window.Configure.add_Click({
-                                $selectedProvider = $gui.Window.ProviderSelect.SelectedItem.Content
-                                if ($selectedProvider) {
-                                        $gui.WriteSafeLog("Configuring provider: $selectedProvider", "INFO")
-                                        $gui.ShowProviderConfigurationDialog($selectedProvider)
-                                } else {
+                                        $gui.WriteSafeLog("Configuration reset to defaults", "INFO")
                                         [System.Windows.MessageBox]::Show(
-                                                "Please select a provider before configuring.",
-                                                "Configuration",
-                                                [System.Windows.MessageBoxButton]::OK,
-                                                [System.Windows.MessageBoxImage]::Warning
+                                            "Configuration has been reset to defaults.",
+                                            "Reset Complete",
+                                            [System.Windows.MessageBoxButton]::OK,
+                                            [System.Windows.MessageBoxImage]::Information
                                         )
+                                    } catch {
+                                        $gui.WriteSafeLog("Failed to reset configuration: $($($_.Exception).Message)", "ERROR")
+                                        [System.Windows.MessageBox]::Show(
+                                            "Failed to reset configuration:`n$($_.Exception.Message)",
+                                            "Reset Error",
+                                            [System.Windows.MessageBoxButton]::OK,
+                                            [System.Windows.MessageBoxImage]::Error
+                                        )
+                                    }
                                 }
-                        }.GetNewClosure())
-                }
-                
+                            }.GetNewClosure())
+                        }
+                    }
+                }.GetNewClosure())
+
+                # Connect button event
                 if ($this.Window.Connect) {
                         $this.Window.Connect.add_Click({
-                                $selectedProvider = $gui.Window.ProviderSelect.SelectedItem.Content
-                                if ($selectedProvider) {
-                                        $gui.WriteSafeLog("Testing connection for provider: $selectedProvider", "INFO")
-                                        
+                                $providerItem = $gui.Window.ProviderSelect.SelectedItem
+                                $internalName = if ($providerItem) { $providerItem.Tag } else { $null }
+                                $displayName = if ($providerItem) { $providerItem.Content } else { "(none)" }
+                                if ($internalName) {
+                                        $gui.WriteSafeLog("Testing connection for provider: $displayName", "INFO")
                                         # Get provider instance
-                                        $providerInstance = Get-TTSProvider -ProviderName $selectedProvider
+                                        $providerInstance = Get-TTSProvider -ProviderName $internalName
                                         if ($providerInstance) {
                                                 # Get configuration - first from provider instance, then from config.json
                                                 $config = @{}
@@ -936,83 +942,67 @@ class GUI {
                                                                 $configPath = Join-Path $PSScriptRoot "..\config.json"
                                                                 if (Test-Path $configPath) {
                                                                         $savedConfig = Get-Content $configPath -Raw | ConvertFrom-Json
-                                                                        if ($savedConfig.ProviderConfigurations -and $savedConfig.ProviderConfigurations.$selectedProvider) {
+                                                                        if ($savedConfig.ProviderConfigurations -and $savedConfig.ProviderConfigurations.$internalName) {
                                                                                 # Convert PSCustomObject to hashtable
-                                                                                $providerConfig = $savedConfig.ProviderConfigurations.$selectedProvider
+                                                                                $providerConfig = $savedConfig.ProviderConfigurations.$internalName
                                                                                 $providerConfig.PSObject.Properties | ForEach-Object {
                                                                                         $config[$_.Name] = $_.Value
                                                                                 }
-                                                                                $gui.WriteSafeLog("Loaded configuration for $selectedProvider from config.json for connection test", "DEBUG")
-                                                                                
+                                                                                $gui.WriteSafeLog("Loaded configuration for $displayName from config.json for connection test", "DEBUG")
                                                                                 # Also update provider instance for future use
                                                                                 $providerInstance.Configuration = $config
                                                                         }
                                                                 }
                                                         } catch {
-                                                                $gui.WriteSafeLog("Failed to load config for $selectedProvider`: $($($_.Exception).Message)", "WARNING")
+                                                                $gui.WriteSafeLog("Failed to load config for $displayName`: $($_.Exception.Message)", "WARNING")
                                                         }
                                                 }
-                                                
                                                 # Only test if we have configuration
                                                 if ($config.Count -gt 0) {
-                                                        # Validate configuration based on provider
-                                                $isValid = $false
-                                                $statusMessage = ""
-                                                
-                                                if ($selectedProvider -eq "AWS Polly") {
-                                                        $isValid = Test-AWSPollyCredentials -Config $config
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } elseif ($selectedProvider -eq "ElevenLabs") {
-                                                        $isValid = Test-ElevenLabsCredentials -Config $config
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } elseif ($selectedProvider -eq "Google Cloud") {
-                                                        $isValid = Test-GoogleCloudCredentials -Config $config
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } elseif ($selectedProvider -eq "Microsoft Azure") {
-                                                        $isValid = Test-AzureCredentials -Config $config
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } elseif ($selectedProvider -eq "Murf AI") {
-                                                        $isValid = Test-MurfAICredentials -Config $config
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } elseif ($selectedProvider -eq "OpenAI") {
-                                                        $isValid = Test-OpenAICredentials -Config $config
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } elseif ($selectedProvider -eq "Telnyx") {
-                                                        $isValid = Test-TelnyxCredentials -ApiKey $config.ApiKey
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } elseif ($selectedProvider -eq "Twilio") {
-                                                        $isValid = Test-TwilioCredentials -Config $config
-                                                        $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                } else {
-                                                        $statusMessage = "⚠ Not Configured"
-                                                        $gui.WriteSafeLog("Connection test not implemented for $selectedProvider", "WARNING")
-                                                }                                                       # Update status
+                                                        # Validate configuration dynamically using provider instance
+                                                        $isValid = $false
+                                                        $statusMessage = ""
+                                                        try {
+                                                            if ($providerInstance.PSObject.Methods.Name -contains "TestCredentials") {
+                                                                    $isValid = $providerInstance.TestCredentials($config)
+                                                                    $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
+                                                            } elseif (Get-Command "Test-$internalName`Credentials" -ErrorAction SilentlyContinue) {
+                                                                    # Fallback for legacy providers
+                                                                    $testFunc = "Test-$internalName`Credentials"
+                                                                    $isValid = & $testFunc -Config $config
+                                                                    $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
+                                                            } else {
+                                                                    $statusMessage = "⚠ Not Configured"
+                                                                    $gui.WriteSafeLog("Connection test not implemented for $displayName", "WARNING")
+                                                            }
+                                                        } catch {
+                                                            $gui.WriteSafeLog("Error testing credentials for $displayName: $($_.Exception.Message)", "ERROR")
+                                                            $statusMessage = "✗ Error"
+                                                        }
                                                         if ($gui.Window.CredentialsStatus) {
                                                                 $gui.Window.CredentialsStatus.Text = $statusMessage
                                                                 $gui.Window.CredentialsStatus.Foreground = if ($isValid) { "#FF28A745" } else { "#FFFF6B6B" }
                                                         }
-                                                        
-                                                        $gui.WriteSafeLog("Connection test result for $selectedProvider : $statusMessage", "INFO")
-                                                        
+                                                        $gui.WriteSafeLog("Connection test result for $displayName : $statusMessage", "INFO")
                                                         # Populate voice options only after successful connection
                                                         if ($isValid) {
-                                                                $gui.UpdateVoiceOptions($selectedProvider)
+                                                                $gui.UpdateVoiceOptions($internalName)
                                                         }
                                                 } else {
-                                                        $gui.WriteSafeLog("No configuration found for $selectedProvider", "WARNING")
+                                                        $gui.WriteSafeLog("No configuration found for $displayName", "WARNING")
                                                         if ($gui.Window.CredentialsStatus) {
                                                                 $gui.Window.CredentialsStatus.Text = "⚠ Not Configured"
                                                                 $gui.Window.CredentialsStatus.Foreground = "#FFFF6B6B"
                                                         }
                                                         [System.Windows.MessageBox]::Show(
-                                                                "Please configure $selectedProvider credentials first using the Configure button",
+                                                                "Please configure $displayName credentials first using the Configure button",
                                                                 "Connection",
                                                                 [System.Windows.MessageBoxButton]::OK,
                                                                 [System.Windows.MessageBoxImage]::Warning
                                                         )
                                                 }
                                         } else {
-                                                $gui.WriteSafeLog("Provider instance not found for $selectedProvider", "ERROR")
+                                                $gui.WriteSafeLog("Provider instance not found for $displayName", "ERROR")
                                         }
                                 } else {
                                         $gui.WriteSafeLog("No provider selected for connection", "WARNING")
@@ -1025,21 +1015,22 @@ class GUI {
                                 }
                         }.GetNewClosure())
                 }
-                
+
                 # Advanced button event
                 if ($this.Window.AdvancedVoice) {
                         $this.Window.AdvancedVoice.add_Click({
-                                $selectedProvider = $gui.Window.ProviderSelect.SelectedItem.Content
-                                if ($selectedProvider) {
-                                        $gui.WriteSafeLog("Opening advanced settings for provider: $selectedProvider", "INFO")
-                                        
+                                $providerItem = $gui.Window.ProviderSelect.SelectedItem
+                                $internalName = if ($providerItem) { $providerItem.Tag } else { $null }
+                                $displayName = if ($providerItem) { $providerItem.Content } else { "(none)" }
+                                if ($internalName) {
+                                        $gui.WriteSafeLog("Opening advanced settings for provider: $displayName", "INFO")
                                         # Call advanced settings function
                                         if (Get-Command Show-AdvancedVoiceSettings -ErrorAction SilentlyContinue) {
-                                                Show-AdvancedVoiceSettings -Provider $selectedProvider
+                                                Show-AdvancedVoiceSettings -Provider $internalName
                                         } else {
                                                 $gui.WriteSafeLog("Show-AdvancedVoiceSettings function not found", "WARNING")
                                                 [System.Windows.MessageBox]::Show(
-                                                        "Advanced settings are not yet implemented for $selectedProvider",
+                                                        "Advanced settings are not yet implemented for $displayName",
                                                         "Advanced Settings",
                                                         [System.Windows.MessageBoxButton]::OK,
                                                         [System.Windows.MessageBoxImage]::Information
@@ -1267,27 +1258,23 @@ class GUI {
                 }
                 
                 # Browse Input button event
-                if ($this.Window.BrowseInput) {
-                        $this.Window.BrowseInput.add_Click({
-                                $browseInputDialog = New-Object Microsoft.Win32.OpenFileDialog
-                                $browseInputDialog.Filter = "Text files (*.txt, *.csv)|*.txt;*.csv|All files (*.*)|*.*"
-                                $browseInputDialog.Title = "Select Input Text or CSV File"
-                                if ($browseInputDialog.ShowDialog()) {
-                                        $this.Window.InputFile.Text = $browseInputDialog.FileName
-                                        $this.WriteSafeLog("Input file selected: $($browseInputDialog.FileName)", "INFO")
+                if ($this.Window.BrowseInputButton) {
+                        $this.Window.BrowseInputButton.add_Click({
+                                $dialog = New-Object Microsoft.Win32.OpenFileDialog
+                                $dialog.Filter = "Text files (*.txt)|*.txt|CSV files (*.csv)|*.csv|All files (*.*)|*.*"
+                                if ($dialog.ShowDialog() -eq $true) {
+                                        $gui.Window.InputFile.Text = $dialog.FileName
                                 }
                         }.GetNewClosure())
                 }
 
-                # Browse Output button event
-                if ($this.Window.BrowseOutput) {
-                        $this.Window.BrowseOutput.add_Click({
-                                $browseOutputDialog = New-Object Microsoft.Win32.SaveFileDialog
-                                $browseOutputDialog.Filter = "Audio files (*.mp3, *.wav)|*.mp3;*.wav|All files (*.*)|*.*"
-                                $browseOutputDialog.Title = "Select Output Audio File"
-                                if ($browseOutputDialog.ShowDialog()) {
-                                        $this.Window.OutputFile.Text = $browseOutputDialog.FileName
-                                        $this.WriteSafeLog("Output file selected: $($browseOutputDialog.FileName)", "INFO")
+                if ($this.Window.BrowseOutputButton) {
+                        $this.Window.BrowseOutputButton.add_Click({
+                                $dialog = New-Object Microsoft.Win32.SaveFileDialog
+                                $dialog.Filter = "WAV files (*.wav)|*.wav|MP3 files (*.mp3)|*.mp3|All files (*.*)|*.*"
+                                if ($dialog.ShowDialog() -eq $true) {
+                                        $gui.Window.OutputFile.Text = $dialog.FileName
+                                        $gui.WriteSafeLog("Output file selected: $($dialog.FileName)", "INFO")
                                 }
                         }.GetNewClosure())
                 }
@@ -1296,46 +1283,64 @@ class GUI {
                 if ($this.Window.ImportCSV) {
                         $this.Window.ImportCSV.add_Click({
                                 if ($this.Window.BulkMode.IsChecked) {
-                                        $csvDialog = New-Object Microsoft.Win32.OpenFileDialog
-                                        $csvDialog.Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*"
-                                        $csvDialog.Title = "Select Bulk CSV File"
-                                        if ($csvDialog.ShowDialog()) {
+                                $csvDialog = New-Object Microsoft.Win32.OpenFileDialog
+                                $csvDialog.Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*"
+                                $csvDialog.Title = "Select Bulk CSV File"
+                                if ($csvDialog.ShowDialog()) {
                                                 $csvPath = $csvDialog.FileName
-                                                $this.Window.InputFile.Text = $csvPath
-                                                $this.WriteSafeLog("Bulk CSV file selected: $csvPath", "INFO")
-                                                try {
+                                                $gui.Window.InputFile.Text = $csvPath
+                                                $gui.WriteSafeLog("Bulk CSV file selected: $csvPath", "INFO")
+                                                $providerItem = $gui.Window.ProviderSelect.SelectedItem
+                                                $providerName = $providerItem.Tag
+                                                $providerInstance = Get-TTSProvider -ProviderName $providerName
+                                                if (-not $providerInstance) {
+                                                        $gui.WriteSafeLog("Provider instance not found for $providerName", "ERROR")
+                                                        return
+                                                }
+                                                $progressBar = $gui.Window.ProgressBar
+                                                $outputFile = $gui.Window.OutputFile.Text
+                                                # Create a synchronized hashtable for cancellation
+                                                $script:BulkCancelFlag = [hashtable]::Synchronized(@{ Cancelled = $false })
+                                                $jobScript = {
+                                                        param($csvPath, $providerName, $outputFile, $cancelFlag)
                                                         $rows = Import-Csv -Path $csvPath
-                                                        $providerItem = $this.Window.ProviderSelect.SelectedItem
-                                                        $providerName = $providerItem.Tag
-                                                        $providerInstance = Get-TTSProvider -ProviderName $providerName
-                                                        if (-not $providerInstance) {
-                                                                $this.WriteSafeLog("Provider instance not found for $providerName", "ERROR")
-                                                                return
-                                                        }
-                                                        $progressBar = $this.Window.ProgressBar
                                                         $total = $rows.Count
                                                         $count = 0
                                                         foreach ($row in $rows) {
+                                                                if ($cancelFlag.Cancelled) {
+                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
+                                                                                $gui.WriteSafeLog("Bulk CSV processing cancelled at row $count/$total.", "WARNING")
+                                                                                $progressBar.Value = 0
+                                                                        })
+                                                                        break
+                                                                }
                                                                 $text = $row.Text
-                                                                $outputFile = $this.Window.OutputFile.Text
                                                                 try {
+                                                                        $providerInstance = Get-TTSProvider -ProviderName $providerName
                                                                         $providerInstance.ProcessTTS($text, $outputFile)
                                                                         $count++
-                                                                        if ($progressBar) {
+                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
                                                                                 $progressBar.Value = [math]::Round(($count/$total)*100)
-                                                                        }
-                                                                        $this.WriteSafeLog("Processed row $count/$total", "INFO")
+                                                                        })
+                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
+                                                                                $gui.WriteSafeLog("Processed row $count/$total", "INFO")
+                                                                        })
                                                                 } catch {
-                                                                        $this.WriteSafeLog("Error processing row: $($($_.Exception).Message)", "ERROR")
+                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
+                                                                                $gui.WriteSafeLog("Error processing row: $($($_.Exception).Message)", "ERROR")
+                                                                        })
                                                                 }
                                                         }
-                                                        $this.WriteSafeLog("Bulk CSV processing complete.", "INFO")
-                                                } catch {
-                                                        $this.WriteSafeLog("Failed to import CSV: $($_.Exception.Message)", "ERROR")
+                                                        if (-not $cancelFlag.Cancelled) {
+                                                                [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
+                                                                        $gui.WriteSafeLog("Bulk CSV processing complete.", "INFO")
+                                                                })
+                                                        }
                                                 }
+                                                Start-Job -ScriptBlock $jobScript -ArgumentList $csvPath, $providerName, $outputFile, $script:BulkCancelFlag | Out-Null
                                         }
                                 } else {
-                                        $this.WriteSafeLog("Bulk mode not enabled. Import CSV ignored.", "INFO")
+                                        $gui.WriteSafeLog("Bulk mode not enabled. Import CSV ignored.", "INFO")
                                 }
                         }.GetNewClosure())
                 }
@@ -1344,23 +1349,22 @@ class GUI {
                 if ($this.Window.GenerateSpeech) {
                         $this.Window.GenerateSpeech.add_Click({
                                 try {
-                                        $providerItem = $this.Window.ProviderSelect.SelectedItem
+                                        $providerItem = $gui.Window.ProviderSelect.SelectedItem
                                         $providerName = $providerItem.Tag
                                         if (-not $providerName) {
-                                                $this.WriteSafeLog("No provider selected for speech generation.", "ERROR")
+                                                $gui.WriteSafeLog("No provider selected for speech generation.", "ERROR")
                                                 return
                                         }
                                         $providerInstance = Get-TTSProvider -ProviderName $providerName
                                         if (-not $providerInstance) {
-                                                $this.WriteSafeLog("Provider instance not found for $providerName", "ERROR")
+                                                $gui.WriteSafeLog("Provider instance not found for $providerName", "ERROR")
                                                 return
                                         }
-                                        $text = $this.Window.TextInput.Text
-                                        $outputFile = $this.Window.OutputFile.Text
+                                        $text = $gui.Window.TextInput.Text
+                                        $outputFile = $gui.Window.OutputFile.Text
                                         # Collect dynamic voice options from VoiceOptionsPanel
-                                        $voiceOptions = @{
-                                        }
-                                        $voicePanel = $this.Window.VoiceOptionsPanel
+                                        $voiceOptions = @{}
+                                        $voicePanel = $gui.Window.VoiceOptionsPanel
                                         if ($voicePanel -and $voicePanel.Children.Count -gt 0) {
                                                 foreach ($child in $voicePanel.Children) {
                                                         if ($child.GetType().Name -eq "ComboBox") {
@@ -1372,33 +1376,43 @@ class GUI {
                                                         }
                                                 }
                                         }
-                                        # Pass options to provider instance if supported
                                         if ($providerInstance.PSObject.Properties.Name -contains "VoiceOptions") {
                                                 $providerInstance.VoiceOptions = $voiceOptions
                                         }
-                                        
-                                        # Error handling for missing ProcessTTS in GenerateSpeech
                                         if ($providerInstance -and -not ($providerInstance.PSObject.Methods.Name -contains 'ProcessTTS')) {
-                                                $this.WriteSafeLog("Provider '$providerName' missing ProcessTTS method. Cannot generate speech.", "ERROR")
+                                                $gui.WriteSafeLog("Provider '$providerName' missing ProcessTTS method. Cannot generate speech.", "ERROR")
                                                 return
                                         }
-                                        
-                                        $progressBar = $this.Window.ProgressBar
+                                        $progressBar = $gui.Window.ProgressBar
                                         if ($text -and $outputFile) {
-                                                $this.WriteSafeLog("Generating speech for input text...", "INFO")
-                                                try {
+                                                $gui.WriteSafeLog("Generating speech for input text...", "INFO")
+                                                $jobScript = {
+                                                    param($providerName, $text, $outputFile, $voiceOptions)
+                                                    try {
+                                                        $providerInstance = Get-TTSProvider -ProviderName $providerName
+                                                        if ($providerInstance.PSObject.Properties.Name -contains "VoiceOptions") {
+                                                            $providerInstance.VoiceOptions = $voiceOptions
+                                                        }
                                                         $providerInstance.ProcessTTS($text, $outputFile)
-                                                        if ($progressBar) { $progressBar.Value = 100 }
-                                                        $this.WriteSafeLog("Speech generation complete.", "INFO")
-                                                } catch {
-                                                        $this.WriteSafeLog("Error during speech generation: $($($_.Exception).Message)", "ERROR")
-                                                        if ($progressBar) { $progressBar.Value = 0 }
+                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
+                                                            $progressBar.Value = 100
+                                                        })
+                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
+                                                            $gui.WriteSafeLog("Speech generation complete.", "INFO")
+                                                        })
+                                                    } catch {
+                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
+                                                            $gui.WriteSafeLog("Error during speech generation: $($($_.Exception).Message)", "ERROR")
+                                                            $progressBar.Value = 0
+                                                        })
+                                                    }
                                                 }
+                                                Start-Job -ScriptBlock $jobScript -ArgumentList $providerName, $text, $outputFile, $voiceOptions | Out-Null
                                         } else {
-                                                $this.WriteSafeLog("Text input or output file missing.", "ERROR")
+                                                $gui.WriteSafeLog("Text input or output file missing.", "ERROR")
                                         }
                                 } catch {
-                                        $this.WriteSafeLog("Exception in GenerateSpeech handler: $($($_.Exception).Message)", "ERROR")
+                                        $gui.WriteSafeLog("Exception in GenerateSpeech handler: $($($_.Exception).Message)", "ERROR")
                                 }
                         }.GetNewClosure())
                 }
@@ -1426,13 +1440,12 @@ class GUI {
                                 try {
                                         $guiTimestamp = Get-Date -Format "HH:mm:ss"
                                         $logEntry = "[$guiTimestamp] [$Level] $Message`r`n"
-                                        
                                         $this.Window.Dispatcher.Invoke([Action]{
                                                 $this.Window.LogOutput.AppendText($logEntry)
                                                 $this.Window.LogOutput.ScrollToEnd()
                                         })
                                 } catch {
-                                        # Silently handle UI update errors
+                                        $this.WriteSafeLog("Error updating GUI log output: $($($_.Exception).Message)", "ERROR")
                                 }
                         }
                 }

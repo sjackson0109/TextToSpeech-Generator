@@ -700,7 +700,7 @@ function Show-OpenAIProviderSetup {
     }
 }
 
-function   {
+function Get-TTSProviderInfo {
     [PSCustomObject]@{
         Name        = 'OpenAI'
         DisplayName = 'OpenAI'

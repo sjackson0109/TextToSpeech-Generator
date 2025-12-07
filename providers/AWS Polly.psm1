@@ -1,4 +1,114 @@
-﻿# Exported provider-specific optimisation settings
+﻿	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
+		try {
+			Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+			$window = New-Object System.Windows.Window
+			$window.Title = "AWS Polly Advanced Voice Options"
+			$window.Width = 400
+			$window.Height = 260
+			$window.WindowStartupLocation = 'CenterScreen'
+			$grid = New-Object System.Windows.Controls.Grid
+			$grid.Margin = '16'
+			for ($i=0; $i -lt 4; $i++) { $row = New-Object System.Windows.Controls.RowDefinition; $row.Height = 'Auto'; $grid.RowDefinitions.Add($row) }
+			for ($i=0; $i -lt 2; $i++) { $col = New-Object System.Windows.Controls.ColumnDefinition; $col.Width = 'Auto'; $grid.ColumnDefinitions.Add($col) }
+
+			# Speaking Rate
+			$rateLabel = New-Object System.Windows.Controls.Label
+			$rateLabel.Content = "Speaking Rate:"
+			$rateLabel.Margin = '0,0,8,0'
+			$grid.Children.Add($rateLabel)
+			[System.Windows.Controls.Grid]::SetRow($rateLabel, 0)
+			[System.Windows.Controls.Grid]::SetColumn($rateLabel, 0)
+			$rateSlider = New-Object System.Windows.Controls.Slider
+			$rateSlider.Minimum = 0.5
+			$rateSlider.Maximum = 2.0
+			$rateSlider.Value = if ($CurrentConfig["Rate"]) { [double]$CurrentConfig["Rate"] } else { 1.0 }
+			$rateSlider.TickFrequency = 0.05
+			$rateSlider.IsSnapToTickEnabled = $true
+			$rateSlider.Width = 180
+			$grid.Children.Add($rateSlider)
+			[System.Windows.Controls.Grid]::SetRow($rateSlider, 0)
+			[System.Windows.Controls.Grid]::SetColumn($rateSlider, 1)
+
+			# Pitch
+			$pitchLabel = New-Object System.Windows.Controls.Label
+			$pitchLabel.Content = "Pitch:"
+			$pitchLabel.Margin = '0,8,8,0'
+			$grid.Children.Add($pitchLabel)
+			[System.Windows.Controls.Grid]::SetRow($pitchLabel, 1)
+			[System.Windows.Controls.Grid]::SetColumn($pitchLabel, 0)
+			$pitchSlider = New-Object System.Windows.Controls.Slider
+			$pitchSlider.Minimum = -20
+			$pitchSlider.Maximum = 20
+			$pitchSlider.Value = if ($CurrentConfig["Pitch"]) { [double]$CurrentConfig["Pitch"] } else { 0 }
+			$pitchSlider.TickFrequency = 1
+			$pitchSlider.IsSnapToTickEnabled = $true
+			$pitchSlider.Width = 180
+			$grid.Children.Add($pitchSlider)
+			[System.Windows.Controls.Grid]::SetRow($pitchSlider, 1)
+			[System.Windows.Controls.Grid]::SetColumn($pitchSlider, 1)
+
+			# SSML Support
+			$ssmlLabel = New-Object System.Windows.Controls.Label
+			$ssmlLabel.Content = "Enable SSML:"
+			$ssmlLabel.Margin = '0,8,8,0'
+			$grid.Children.Add($ssmlLabel)
+			[System.Windows.Controls.Grid]::SetRow($ssmlLabel, 2)
+			[System.Windows.Controls.Grid]::SetColumn($ssmlLabel, 0)
+			$ssmlCheck = New-Object System.Windows.Controls.CheckBox
+			$ssmlCheck.IsChecked = if ($CurrentConfig["SSML"] -ne $null) { [bool]$CurrentConfig["SSML"] } else { $false }
+			$grid.Children.Add($ssmlCheck)
+			[System.Windows.Controls.Grid]::SetRow($ssmlCheck, 2)
+			[System.Windows.Controls.Grid]::SetColumn($ssmlCheck, 1)
+
+			# Buttons
+			$btnPanel = New-Object System.Windows.Controls.StackPanel
+			$btnPanel.Orientation = 'Horizontal'
+			$btnPanel.HorizontalAlignment = 'Right'
+			$btnPanel.Margin = '0,16,0,0'
+			$saveBtn = New-Object System.Windows.Controls.Button
+			$saveBtn.Content = "Save"
+			$saveBtn.Width = 80
+			$saveBtn.Margin = '0,0,8,0'
+			$cancelBtn = New-Object System.Windows.Controls.Button
+			$cancelBtn.Content = "Cancel"
+			$cancelBtn.Width = 80
+			$btnPanel.Children.Add($saveBtn)
+			$btnPanel.Children.Add($cancelBtn)
+			$grid.Children.Add($btnPanel)
+			[System.Windows.Controls.Grid]::SetRow($btnPanel, 3)
+			[System.Windows.Controls.Grid]::SetColumnSpan($btnPanel, 2)
+
+			$window.Content = $grid
+			$window.ResizeMode = 'NoResize'
+
+			$window.Tag = $null
+			$saveBtn.Add_Click({
+				$window.Tag = @{
+					Rate = [math]::Round($rateSlider.Value, 2)
+					Pitch = [math]::Round($pitchSlider.Value, 0)
+					SSML = $ssmlCheck.IsChecked
+					Success = $true
+				}
+				$window.DialogResult = $true
+				$window.Close()
+			})
+			$cancelBtn.Add_Click({
+				$window.Tag = @{ Success = $false }
+				$window.DialogResult = $false
+				$window.Close()
+			})
+			$window.ShowDialog() | Out-Null
+			if ($window.Tag -and $window.Tag.Success) {
+				return $window.Tag
+			} else {
+				return @{ Success = $false }
+			}
+		} catch {
+			Add-ApplicationLog -Module "AWSPolly" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
+			return @{ Success = $false; Error = $_.Exception.Message }
+		}
+	}
+# Exported provider-specific optimisation settings
 $ProviderOptimisationSettings = @{
 	MinPoolSize = 2
 	MaxPoolSize = 8
