@@ -1,114 +1,4 @@
-﻿	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
-		try {
-			Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
-			$window = New-Object System.Windows.Window
-			$window.Title = "AWS Polly Advanced Voice Options"
-			$window.Width = 400
-			$window.Height = 260
-			$window.WindowStartupLocation = 'CenterScreen'
-			$grid = New-Object System.Windows.Controls.Grid
-			$grid.Margin = '16'
-			for ($i=0; $i -lt 4; $i++) { $row = New-Object System.Windows.Controls.RowDefinition; $row.Height = 'Auto'; $grid.RowDefinitions.Add($row) }
-			for ($i=0; $i -lt 2; $i++) { $col = New-Object System.Windows.Controls.ColumnDefinition; $col.Width = 'Auto'; $grid.ColumnDefinitions.Add($col) }
-
-			# Speaking Rate
-			$rateLabel = New-Object System.Windows.Controls.Label
-			$rateLabel.Content = "Speaking Rate:"
-			$rateLabel.Margin = '0,0,8,0'
-			$grid.Children.Add($rateLabel)
-			[System.Windows.Controls.Grid]::SetRow($rateLabel, 0)
-			[System.Windows.Controls.Grid]::SetColumn($rateLabel, 0)
-			$rateSlider = New-Object System.Windows.Controls.Slider
-			$rateSlider.Minimum = 0.5
-			$rateSlider.Maximum = 2.0
-			$rateSlider.Value = if ($CurrentConfig["Rate"]) { [double]$CurrentConfig["Rate"] } else { 1.0 }
-			$rateSlider.TickFrequency = 0.05
-			$rateSlider.IsSnapToTickEnabled = $true
-			$rateSlider.Width = 180
-			$grid.Children.Add($rateSlider)
-			[System.Windows.Controls.Grid]::SetRow($rateSlider, 0)
-			[System.Windows.Controls.Grid]::SetColumn($rateSlider, 1)
-
-			# Pitch
-			$pitchLabel = New-Object System.Windows.Controls.Label
-			$pitchLabel.Content = "Pitch:"
-			$pitchLabel.Margin = '0,8,8,0'
-			$grid.Children.Add($pitchLabel)
-			[System.Windows.Controls.Grid]::SetRow($pitchLabel, 1)
-			[System.Windows.Controls.Grid]::SetColumn($pitchLabel, 0)
-			$pitchSlider = New-Object System.Windows.Controls.Slider
-			$pitchSlider.Minimum = -20
-			$pitchSlider.Maximum = 20
-			$pitchSlider.Value = if ($CurrentConfig["Pitch"]) { [double]$CurrentConfig["Pitch"] } else { 0 }
-			$pitchSlider.TickFrequency = 1
-			$pitchSlider.IsSnapToTickEnabled = $true
-			$pitchSlider.Width = 180
-			$grid.Children.Add($pitchSlider)
-			[System.Windows.Controls.Grid]::SetRow($pitchSlider, 1)
-			[System.Windows.Controls.Grid]::SetColumn($pitchSlider, 1)
-
-			# SSML Support
-			$ssmlLabel = New-Object System.Windows.Controls.Label
-			$ssmlLabel.Content = "Enable SSML:"
-			$ssmlLabel.Margin = '0,8,8,0'
-			$grid.Children.Add($ssmlLabel)
-			[System.Windows.Controls.Grid]::SetRow($ssmlLabel, 2)
-			[System.Windows.Controls.Grid]::SetColumn($ssmlLabel, 0)
-			$ssmlCheck = New-Object System.Windows.Controls.CheckBox
-			$ssmlCheck.IsChecked = if ($CurrentConfig["SSML"] -ne $null) { [bool]$CurrentConfig["SSML"] } else { $false }
-			$grid.Children.Add($ssmlCheck)
-			[System.Windows.Controls.Grid]::SetRow($ssmlCheck, 2)
-			[System.Windows.Controls.Grid]::SetColumn($ssmlCheck, 1)
-
-			# Buttons
-			$btnPanel = New-Object System.Windows.Controls.StackPanel
-			$btnPanel.Orientation = 'Horizontal'
-			$btnPanel.HorizontalAlignment = 'Right'
-			$btnPanel.Margin = '0,16,0,0'
-			$saveBtn = New-Object System.Windows.Controls.Button
-			$saveBtn.Content = "Save"
-			$saveBtn.Width = 80
-			$saveBtn.Margin = '0,0,8,0'
-			$cancelBtn = New-Object System.Windows.Controls.Button
-			$cancelBtn.Content = "Cancel"
-			$cancelBtn.Width = 80
-			$btnPanel.Children.Add($saveBtn)
-			$btnPanel.Children.Add($cancelBtn)
-			$grid.Children.Add($btnPanel)
-			[System.Windows.Controls.Grid]::SetRow($btnPanel, 3)
-			[System.Windows.Controls.Grid]::SetColumnSpan($btnPanel, 2)
-
-			$window.Content = $grid
-			$window.ResizeMode = 'NoResize'
-
-			$window.Tag = $null
-			$saveBtn.Add_Click({
-				$window.Tag = @{
-					Rate = [math]::Round($rateSlider.Value, 2)
-					Pitch = [math]::Round($pitchSlider.Value, 0)
-					SSML = $ssmlCheck.IsChecked
-					Success = $true
-				}
-				$window.DialogResult = $true
-				$window.Close()
-			})
-			$cancelBtn.Add_Click({
-				$window.Tag = @{ Success = $false }
-				$window.DialogResult = $false
-				$window.Close()
-			})
-			$window.ShowDialog() | Out-Null
-			if ($window.Tag -and $window.Tag.Success) {
-				return $window.Tag
-			} else {
-				return @{ Success = $false }
-			}
-		} catch {
-			Add-ApplicationLog -Module "AWSPolly" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
-			return @{ Success = $false; Error = $_.Exception.Message }
-		}
-	}
-# Exported provider-specific optimisation settings
+﻿# Exported provider-specific optimisation settings
 $ProviderOptimisationSettings = @{
 	MinPoolSize = 2
 	MaxPoolSize = 8
@@ -123,6 +13,7 @@ if (-not (Get-Module -Name 'Logging')) {
 Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
 
 function ApplyConfigurationToGUI {
+	
 	param(
 		[Parameter(Mandatory=$true)][hashtable]$Configuration,
 		[Parameter(Mandatory=$true)]$Window
@@ -220,136 +111,85 @@ function Get-AWSPollyVoiceOptions {
 	$defaultOptions = @{
 		Voices = @(
 			# US English Neural
-			'Joanna',
-			'Matthew',
-			'Ivy',
-			'Justin',
-			'Kendra',
-			'Kimberly',
-			'Salli',
-			'Joey',
-			'Ruth',
-			'Stephen',
-			'Kevin',
-			'Danielle',
-			'Gregory',
-			'Aria',
+			'Joanna', 'Matthew', 'Ivy', 'Justin', 'Kendra', 'Kimberly', 'Salli', 'Joey', 'Ruth', 'Stephen', 'Kevin', 'Danielle', 'Gregory', 'Aria',
 			# UK English
-			'Amy',
-			'Brian',
-			'Emma',
-			'Arthur',
+			'Amy', 'Brian', 'Emma', 'Arthur',
 			# Australian English
-			'Nicole',
-			'Russell',
-			'Olivia',
+			'Nicole', 'Russell', 'Olivia',
 			# Indian English
-			'Raveena',
-			'Aditi',
-			'Kajal',
+			'Raveena', 'Aditi', 'Kajal',
 			# South African English
 			'Ayanda',
 			# Welsh English
 			'Geraint',
 			# French
-			'Celine',
-			'Lea',
-			'Mathieu',
-			'Remi',
+			'Celine', 'Lea', 'Mathieu', 'Remi',
 			# Canadian French
-			'Chantal',
-			'Gabrielle',
-			'Liam',
+			'Chantal', 'Gabrielle', 'Liam',
 			# German
-			'Marlene',
-			'Vicki',
-			'Hans',
-			'Daniel',
+			'Marlene', 'Vicki', 'Hans', 'Daniel',
 			# Spanish (EU)
-			'Conchita',
-			'Lucia',
-			'Sergio',
+			'Conchita', 'Lucia', 'Sergio',
 			# Spanish (MX)
-			'Mia',
-			'Andres',
+			'Mia', 'Andres',
 			# Spanish (US)
-			'Lupe',
-			'Pedro',
+			'Lupe', 'Pedro',
 			# Italian
-			'Carla',
-			'Bianca',
-			'Giorgio',
-			'Adriano',
+			'Carla', 'Bianca', 'Giorgio', 'Adriano',
 			# Portuguese (BR)
-			'Camila',
-			'Vitoria',
-			'Ricardo',
-			'Thiago',
+			'Camila', 'Vitoria', 'Ricardo', 'Thiago',
 			# Portuguese (EU)
-			'Ines',
-			'Cristiano',
+			'Ines', 'Cristiano',
 			# Japanese
-			'Mizuki',
-			'Takumi',
-			'Kazuha',
-			'Tomoko',
+			'Mizuki', 'Takumi', 'Kazuha', 'Tomoko',
 			# Korean
 			'Seoyeon',
 			# Chinese (Mandarin)
 			'Zhiyu'
 		)
-		Languages = @(
-			'en-US',
-			'en-GB',
-			'en-AU',
-			'en-IN',
-			'fr-FR',
-			'de-DE',
-			'es-ES',
-			'it-IT',
-			'pt-BR',
-			'ja-JP',
-			'ko-KR',
-			'cmn-CN',
-			'ar-AE'
-		)
-		Formats = @(
-			'MP3',
-			'OGG Vorbis',
-			'PCM'
-		)
-		Quality = @(
-			'Neural',
-			'Standard',
-			'Long-form'
-		)
-		Defaults = @{
-			Voice = 'Joanna'
-			Language = 'en-US'
-			Format = 'MP3'
-			Quality = 'Neural'
-		}
+		Languages = @('en-US','en-GB','en-AU','en-IN','fr-FR','de-DE','es-ES','it-IT','pt-BR','ja-JP','ko-KR','cmn-CN','ar-AE')
+		Formats = @('MP3','OGG Vorbis','PCM')
+		Quality = @('Neural','Standard','Long-form')
+		Defaults = @{ Voice = 'Joanna'; Language = 'en-US'; Format = 'MP3'; Quality = 'Neural' }
 		SupportsAdvanced = $true
 	}
-	
+
+	# Session-level caching
+	if (-not $script:PollyVoiceOptionsCache) { $script:PollyVoiceOptionsCache = @{} }
+	$script:PollyVoiceOptionsCacheExpiry = 600
+
 	# If no credentials provided, return defaults
 	if (-not $AccessKey -or -not $SecretKey) {
 		Add-ApplicationLog -Module "AWSPolly" -Message "No AWS credentials provided, returning default voice options" -Level "DEBUG"
 		return $defaultOptions
 	}
-	
+
+	$maskedKey = if ($AccessKey.Length -gt 8) { $AccessKey.Substring(0,4) + '...' + $AccessKey.Substring($AccessKey.Length-4,4) } else { '****' }
+	$cacheKey = "$AccessKey|$SecretKey|$Region"
+	$now = [DateTime]::UtcNow
+	if ($UseCache -and $script:PollyVoiceOptionsCache.ContainsKey($cacheKey)) {
+		$cached = $script:PollyVoiceOptionsCache[$cacheKey]
+		if ($now - $cached.Timestamp -lt [TimeSpan]::FromSeconds($script:PollyVoiceOptionsCacheExpiry)) {
+			Add-ApplicationLog -Module "AWSPolly" -Message "Returning cached Polly voice options for AccessKey: $maskedKey" -Level "DEBUG"
+			return $cached.Data
+		}
+	}
+
 	# TODO: AWS Polly requires AWS Signature Version 4 for authentication
 	# This requires:
 	# 1. Creating canonical request with sorted headers and hashed payload
 	# 2. Creating string to sign with scope (date, region, service)
 	# 3. Calculating signature using HMAC-SHA256 with derived signing key
 	# 4. Adding Authorisation header with signature
-	#
 	# Endpoint would be: https://polly.$Region.amazonaws.com/v1/voices
 	# For now, logging that live API not implemented and returning comprehensive defaults
-	
-	Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly live voice retrieval requires AWS Signature V4 implementation. Using comprehensive default voice list." -Level "INFO"
-	
+
+	try {
+		Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly live voice retrieval requires AWS Signature V4 implementation. Using comprehensive default voice list." -Level "INFO"
+		$script:PollyVoiceOptionsCache[$cacheKey] = @{ Data = $defaultOptions; Timestamp = $now }
+	} catch {
+		Add-ApplicationLog -Module "AWSPolly" -Message "Polly voice options retrieval failed: $($_.Exception.Message)" -Level "ERROR"
+	}
 	return $defaultOptions
 }
 Export-ModuleMember -Function 'Get-AWSPollyVoiceOptions'
@@ -453,6 +293,52 @@ class TTSProvider {
 	[hashtable] GetCapabilities() {
 		return @{ MaxTextLength = 2000; SupportedFormats = @('mp3', 'wav'); Premium = $false }
 	}
+	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
+		try {
+			Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+			$xamlPath = Join-Path $PSScriptRoot '..\..\XAML\AWSPollyAdvancedVoiceDialog.xaml'
+			$xamlContent = Get-Content $xamlPath -Raw
+			$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
+			$window = [System.Xml.XmlReader]::Load($reader)
+			$reader.Close()
+			
+			$rateSlider = $window.FindName("RateSlider")
+			$pitchSlider = $window.FindName("PitchSlider")
+			$ssmlCheck = $window.FindName("SSMLCheck")
+			$saveBtn = $window.FindName("SaveBtn")
+			$cancelBtn = $window.FindName("CancelBtn")
+			if ($CurrentConfig) {
+				if ($CurrentConfig["Rate"]) { $rateSlider.Value = [double]$CurrentConfig["Rate"] }
+				if ($CurrentConfig["Pitch"]) { $pitchSlider.Value = [double]$CurrentConfig["Pitch"] }
+				if ($CurrentConfig["SSML"] -ne $null) { $ssmlCheck.IsChecked = [bool]$CurrentConfig["SSML"] }
+			}
+			$window.Tag = $null
+			$saveBtn.Add_Click({
+				$window.Tag = @{
+					Rate = [math]::Round($rateSlider.Value, 2)
+					Pitch = [math]::Round($pitchSlider.Value, 0)
+					SSML = $ssmlCheck.IsChecked
+					Success = $true
+				}
+				$window.DialogResult = $true
+				$window.Close()
+			}.GetNewClosure())
+			$cancelBtn.Add_Click({
+				$window.Tag = @{ Success = $false }
+				$window.DialogResult = $false
+				$window.Close()
+			}.GetNewClosure())
+			$window.ShowDialog() | Out-Null
+			if ($window.Tag -and $window.Tag.Success) {
+				return $window.Tag
+			} else {
+				return @{ Success = $false }
+			}
+		} catch {
+			Add-ApplicationLog -Module "AWSPolly" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
+			return @{ Success = $false; Error = $_.Exception.Message }
+		}
+	}
 }
 
 class PollyTTSProvider : TTSProvider {
@@ -551,111 +437,9 @@ class PollyTTSProvider : TTSProvider {
 	
 	[hashtable] ShowConfigurationDialog([hashtable]$currentConfig) {
 		# Create AWS Polly configuration Dialogue
-		$xaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AWS Polly Configuration" Height="540" Width="700"
-        WindowStartupLocation="CenterScreen"
-        Background="#FF1E1E1E"
-		ResizeMode="CanResize">
-	<Grid Margin="10">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="*"/>
-			<RowDefinition Height="Auto"/>
-		</Grid.RowDefinitions>
-		
-		<!-- API Configuration Header -->
-		<GroupBox Grid.Row="0" Header="API Configuration" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<TextBlock Text="Configure your AWS IAM service-account details below. Click 'Test Connection' to verify." 
-					   Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="8"/>
-		</GroupBox>
-		
-		<!-- AWS Credentials Configuration -->
-		<GroupBox Grid.Row="1" Header="AWS Credentials Configuration" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="Auto"/>
-					<ColumnDefinition Width="*" MaxWidth="350"/>
-					<ColumnDefinition Width="Auto"/>
-					<ColumnDefinition Width="250"/>
-				</Grid.ColumnDefinitions>
-				<Grid.RowDefinitions>
-					<RowDefinition Height="Auto"/>
-					<RowDefinition Height="Auto"/>
-				</Grid.RowDefinitions>
-				
-				<!-- Access Key -->
-				<TextBlock Grid.Row="0" Grid.Column="0" Text="Access Key ID:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,8,8"/>
-				<TextBox x:Name="AccessKeyBox" Grid.Row="0" Grid.Column="1" Margin="0,0,8,8" Height="24" VerticalContentAlignment="Centre"/>
-				
-				<!-- Region -->
-				<TextBlock Grid.Row="0" Grid.Column="2" Text="Region:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,8,8"/>
-				<ComboBox x:Name="RegionCombo" Grid.Row="0" Grid.Column="3" Margin="0,0,0,8" Height="24"/>
-				
-				<!-- Secret Key -->
-				<TextBlock Grid.Row="1" Grid.Column="0" Text="Secret Access Key:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,8,0"/>
-				<PasswordBox x:Name="SecretKeyBox" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Margin="0,0,0,0" Height="24" Padding="5"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Connection Testing -->
-		<GroupBox Grid.Row="2" Header="Connection Testing" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="*"/>
-					<ColumnDefinition Width="Auto"/>
-				</Grid.ColumnDefinitions>
-				
-				<TextBlock x:Name="TestStatus" Grid.Column="0" Text="Ready to test connection..." Foreground="White" VerticalAlignment="Centre"/>
-				<Button x:Name="TestConnectionBtn" Grid.Column="1" Content="🔌 Test Connection" Width="140" Height="28" 
-						Background="#FF28A745" Foreground="White" BorderBrush="#FF1E7E34" BorderThickness="1"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Setup Instructions -->
-		<GroupBox Grid.Row="3" Header="Setup Instructions" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
-				<StackPanel>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">1. Sign in to AWS Console</Run>
-						<LineBreak/>Visit aws.amazon.com and sign in with your AWS account
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">2. Open IAM Service</Run>
-						<LineBreak/>Navigate to IAM (Identity and Access Management)
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">3. Create IAM User</Run>
-						<LineBreak/>Create a new IAM user with 'Programmatic access' enabled
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">4. Attach Policy</Run>
-						<LineBreak/>Attach the 'AmazonPollyFullAccess' policy to the user
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">5. Copy Credentials</Run>
-						<LineBreak/>Copy the Access Key ID and Secret Access Key
-					</TextBlock>
-					<TextBlock Foreground="#FFFFCC00" TextWrapping="Wrap" Margin="0,8,0,0" FontStyle="Italic">
-						<Run FontWeight="SemiBold">Note:</Run> AWS Polly pricing applies. Check aws.amazon.com/polly/pricing for current rates.
-					</TextBlock>
-				</StackPanel>
-			</ScrollViewer>
-		</GroupBox>
-		
-		<!-- Buttons -->
-		<StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
-			<Button x:Name="SaveButton" Content="Save &amp; Close" Width="100" Height="28" Background="#FF28A745" Foreground="White" Margin="0,0,8,0"/>
-			<Button x:Name="CancelButton" Content="Cancel" Width="100" Height="28" Background="#FF6C757D" Foreground="White"/>
-		</StackPanel>
-	</Grid>
-</Window>
-"@
-		
 		try {
+			$xamlPath = Join-Path $PSScriptRoot '..\XAML\AWSPollyConfigurationDialog.xaml'
+			$xaml = Get-Content $xamlPath -Raw	
 			$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
 			$xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
 			$window = $xamlReaderType::Load($reader)
@@ -823,31 +607,35 @@ class PollyTTSProvider : TTSProvider {
 }
 
 function Invoke-PollyTTS {
-	param(
-		[Parameter(Mandatory=$true)][string]$Text,
-		[Parameter(Mandatory=$true)][string]$AccessKey,
-		[Parameter(Mandatory=$true)][string]$SecretKey,
-		[Parameter(Mandatory=$true)][string]$Region,
-		[Parameter(Mandatory=$true)][string]$Voice,
-		[Parameter(Mandatory=$true)][string]$OutputPath,
-		[hashtable]$AdvancedOptions = @{}
-	)
-	try {
-		if ([string]::IsNullOrWhiteSpace($Text) -or $Text.Length -gt 3000) {
-			throw "Text must be between 1 and 3000 characters for AWS Polly"
-		}
-		$endpoint = "https://polly.$Region.amazonaws.com/v1/speech"
-		$headers = @{
-			"Content-Type" = "application/json"
-		}
-		# Native REST API call to AWS Polly will be implemented here (SigV4 signing required)
-		throw "Native AWS Polly REST API call not yet implemented."
-	} catch {
-		Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly TTS failed: $($_.Exception.Message)" -Level "ERROR"
-		$placeholderContent = "AWS Polly TTS fallback - API error occurred`nText: $Text`nVoice: $Voice"
-		Set-Content -Path $OutputPath -Value $placeholderContent -Encoding UTF8
-		return @{ Success = $false; Error = $_.Exception.Message; Message = "Using fallback due to API error" }
-	}
+    param(
+        [Parameter(Mandatory=$true)][string]$Text,
+        [Parameter(Mandatory=$true)][string]$AccessKey,
+        [Parameter(Mandatory=$true)][string]$SecretKey,
+        [Parameter(Mandatory=$true)][string]$Region,
+        [Parameter(Mandatory=$true)][string]$Voice,
+        [Parameter(Mandatory=$true)][string]$OutputPath,
+        [hashtable]$AdvancedOptions = @{}
+    )
+    try {
+        if ([string]::IsNullOrWhiteSpace($Text) -or $Text.Length -gt 3000) {
+            throw "Text must be between 1 and 3000 characters for AWS Polly"
+        }
+        # Use AWS Tools for PowerShell if available
+        if (Get-Command -Name 'Get-PollySynthesizeSpeech' -ErrorAction SilentlyContinue) {
+            $params = @{ VoiceId = $Voice; OutputFormat = $AdvancedOptions.Format ?? 'mp3'; Text = $Text; Engine = $AdvancedOptions.Quality ?? 'neural' }
+            $audio = Get-PollySynthesizeSpeech @params -Region $Region -AccessKey $AccessKey -SecretKey $SecretKey -ErrorAction Stop
+            [System.IO.File]::WriteAllBytes($OutputPath, $audio.AudioStream)
+            Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly TTS succeeded for $Voice" -Level "INFO"
+            return @{ Success = $true }
+        } else {
+            throw "AWS Tools for PowerShell not installed. Please install AWSPowerShell.NetCore."
+        }
+    } catch {
+        Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly TTS failed: $($_.Exception.Message)" -Level "ERROR"
+        $placeholderContent = "AWS Polly TTS fallback - API error occurred`nText: $Text`nVoice: $Voice"
+        Set-Content -Path $OutputPath -Value $placeholderContent -Encoding UTF8
+        return @{ Success = $false; Error = $_.Exception.Message; Message = "Using fallback due to API error" }
+    }
 }
 Export-ModuleMember -Function 'Invoke-PollyTTS'
 
@@ -868,6 +656,30 @@ function Get-TTSProviderInfo {
         Name        = 'AWSPolly'
         DisplayName = 'AWS Polly'
         Description = 'Amazon text-to-speech service'
+        SupportedFormats = @('mp3', 'ogg_vorbis', 'pcm')
+        SupportsAdvanced = $true
     }
 }
 Export-ModuleMember -Function Get-TTSProviderInfo
+
+function Get-AWSPollyProviderSetupFields {
+    <#
+    .SYNOPSIS
+        Returns setup fields for AWS Polly provider configuration.
+    .DESCRIPTION
+        Provides a list of required fields for AWS Polly configuration dialogues.
+    #>
+    return @('AccessKey', 'SecretKey', 'Region')
+}
+
+function Get-PollyCapabilities {
+    <#
+    .SYNOPSIS
+        Returns capabilities for AWS Polly provider.
+    .DESCRIPTION
+        Provides a hashtable of supported features and formats for AWS Polly.
+    #>
+    return @{ MaxTextLength = 3000; SupportedFormats = @('mp3', 'ogg_vorbis', 'pcm'); SupportsAdvanced = $true }
+}
+
+Export-ModuleMember -Function 'Get-AWSPollyProviderSetupFields', 'Get-PollyCapabilities', 'ShowAdvancedVoiceDialog'

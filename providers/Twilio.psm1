@@ -1,154 +1,61 @@
-﻿	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
-		try {
-			Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
-			$window = New-Object System.Windows.Window
-			$window.Title = "Twilio Advanced Voice Options"
-			$window.Width = 400
-			$window.Height = 260
-			$window.WindowStartupLocation = 'CenterScreen'
-			$grid = New-Object System.Windows.Controls.Grid
-			$grid.Margin = '16'
-			for ($i=0; $i -lt 4; $i++) { $row = New-Object System.Windows.Controls.RowDefinition; $row.Height = 'Auto'; $grid.RowDefinitions.Add($row) }
-			for ($i=0; $i -lt 2; $i++) { $col = New-Object System.Windows.Controls.ColumnDefinition; $col.Width = 'Auto'; $grid.ColumnDefinitions.Add($col) }
-
-			# Speaking Rate
-			$rateLabel = New-Object System.Windows.Controls.Label
-			$rateLabel.Content = "Speaking Rate:"
-			$rateLabel.Margin = '0,0,8,0'
-			$grid.Children.Add($rateLabel)
-			[System.Windows.Controls.Grid]::SetRow($rateLabel, 0)
-			[System.Windows.Controls.Grid]::SetColumn($rateLabel, 0)
-			$rateSlider = New-Object System.Windows.Controls.Slider
-			$rateSlider.Minimum = 0.5
-			$rateSlider.Maximum = 2.0
-			$rateSlider.Value = if ($CurrentConfig["Rate"]) { [double]$CurrentConfig["Rate"] } else { 1.0 }
-			$rateSlider.TickFrequency = 0.05
-			$rateSlider.IsSnapToTickEnabled = $true
-			$rateSlider.Width = 180
-			$grid.Children.Add($rateSlider)
-			[System.Windows.Controls.Grid]::SetRow($rateSlider, 0)
-			[System.Windows.Controls.Grid]::SetColumn($rateSlider, 1)
-
-			# Pitch
-			$pitchLabel = New-Object System.Windows.Controls.Label
-			$pitchLabel.Content = "Pitch:"
-			$pitchLabel.Margin = '0,8,8,0'
-			$grid.Children.Add($pitchLabel)
-			[System.Windows.Controls.Grid]::SetRow($pitchLabel, 1)
-			[System.Windows.Controls.Grid]::SetColumn($pitchLabel, 0)
-			$pitchSlider = New-Object System.Windows.Controls.Slider
-			$pitchSlider.Minimum = -20
-			$pitchSlider.Maximum = 20
-			$pitchSlider.Value = if ($CurrentConfig["Pitch"]) { [double]$CurrentConfig["Pitch"] } else { 0 }
-			$pitchSlider.TickFrequency = 1
-			$pitchSlider.IsSnapToTickEnabled = $true
-			$pitchSlider.Width = 180
-			$grid.Children.Add($pitchSlider)
-			[System.Windows.Controls.Grid]::SetRow($pitchSlider, 1)
-			[System.Windows.Controls.Grid]::SetColumn($pitchSlider, 1)
-
-			# SSML Support
-			$ssmlLabel = New-Object System.Windows.Controls.Label
-			$ssmlLabel.Content = "Enable SSML:"
-			$ssmlLabel.Margin = '0,8,8,0'
-			$grid.Children.Add($ssmlLabel)
-			[System.Windows.Controls.Grid]::SetRow($ssmlLabel, 2)
-			[System.Windows.Controls.Grid]::SetColumn($ssmlLabel, 0)
-			$ssmlCheck = New-Object System.Windows.Controls.CheckBox
-			$ssmlCheck.IsChecked = if ($CurrentConfig["SSML"] -ne $null) { [bool]$CurrentConfig["SSML"] } else { $false }
-			$grid.Children.Add($ssmlCheck)
-			[System.Windows.Controls.Grid]::SetRow($ssmlCheck, 2)
-			[System.Windows.Controls.Grid]::SetColumn($ssmlCheck, 1)
-
-			# Buttons
-			$btnPanel = New-Object System.Windows.Controls.StackPanel
-			$btnPanel.Orientation = 'Horizontal'
-			$btnPanel.HorizontalAlignment = 'Right'
-			$btnPanel.Margin = '0,16,0,0'
-			$saveBtn = New-Object System.Windows.Controls.Button
-			$saveBtn.Content = "Save"
-			$saveBtn.Width = 80
-			$saveBtn.Margin = '0,0,8,0'
-			$cancelBtn = New-Object System.Windows.Controls.Button
-			$cancelBtn.Content = "Cancel"
-			$cancelBtn.Width = 80
-			$btnPanel.Children.Add($saveBtn)
-			$btnPanel.Children.Add($cancelBtn)
-			$grid.Children.Add($btnPanel)
-			[System.Windows.Controls.Grid]::SetRow($btnPanel, 3)
-			[System.Windows.Controls.Grid]::SetColumnSpan($btnPanel, 2)
-
-			$window.Content = $grid
-			$window.ResizeMode = 'NoResize'
-
-			$window.Tag = $null
-			$saveBtn.Add_Click({
-				$window.Tag = @{
-					Rate = [math]::Round($rateSlider.Value, 2)
-					Pitch = [math]::Round($pitchSlider.Value, 0)
-					SSML = $ssmlCheck.IsChecked
-					Success = $true
-				}
-				$window.DialogResult = $true
-				$window.Close()
-			})
-			$cancelBtn.Add_Click({
-				$window.Tag = @{ Success = $false }
-				$window.DialogResult = $false
-				$window.Close()
-			})
-			$window.ShowDialog() | Out-Null
-			if ($window.Tag -and $window.Tag.Success) {
-				return $window.Tag
-			} else {
-				return @{ Success = $false }
-			}
-		} catch {
-			Add-ApplicationLog -Module "Twilio" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
-			return @{ Success = $false; Error = $_.Exception.Message }
-		}
-	}
-# Exported provider-specific optimisation settings
+﻿# Exported provider-specific optimisation settings
 $ProviderOptimisationSettings = @{
 	MinPoolSize = 1
 	MaxPoolSize = 3
 	ConnectionTimeout = 30
 }
 Export-ModuleMember -Variable 'ProviderOptimisationSettings'
+
+# Ensure Logging module is loaded
 if (-not (Get-Module -Name 'Logging')) {
-	Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'Modules\Logging.psm1')
+	Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'modules\Logging.psm1')
 }
 
 # Load required assemblies for GUI Dialogues
 Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
 
 function Test-TwilioCredentials {
+	<#
+	.SYNOPSIS
+		Validates Twilio credentials (AccountSID and AuthToken)
+	.DESCRIPTION
+		Checks format and attempts API call to verify credentials.
+	.PARAMETER Config
+		Hashtable with AccountSID and AuthToken
+	.OUTPUTS
+		[bool] $true if valid, $false otherwise
+	.EXAMPLE
+		Test-TwilioCredentials -Config @{ AccountSID = 'AC...'; AuthToken = '...' }
+	#>
 	param(
 		[hashtable]$Config
 	)
-	
-	# Validate Account SID format (starts with AC, 34 characters total)
-	if (-not $Config.AccountSID -or $Config.AccountSID -notmatch '^AC[a-f0-9]{32}$') {
-		Add-ApplicationLog -Module "Twilio" -Message "Twilio Validate-TwilioCredentials: Invalid AccountSID format" -Level "WARNING"
+	# Validate Account SID presence and format
+	if (-not $Config.AccountSID) {
+		Add-ApplicationLog -Module "Twilio" -Message "AccountSID missing" -Level "WARNING"
 		return $false
 	}
-	
-	# Validate Auth Token (32 characters, alphanumeric)
-	if (-not $Config.AuthToken -or $Config.AuthToken.Length -ne 32) {
-		Add-ApplicationLog -Module "Twilio" -Message "Twilio Validate-TwilioCredentials: Invalid AuthToken format" -Level "WARNING"
+	if ($Config.AccountSID -notmatch '^AC[a-f0-9]{32}$') {
+		Add-ApplicationLog -Module "Twilio" -Message "Invalid AccountSID format (must start with AC and be 34 chars)" -Level "WARNING"
 		return $false
 	}
-	
+	# Validate Auth Token presence and format
+	if (-not $Config.AuthToken) {
+		Add-ApplicationLog -Module "Twilio" -Message "AuthToken missing" -Level "WARNING"
+		return $false
+	}
+	if ($Config.AuthToken -notmatch '^[A-Za-z0-9]{32}$') {
+		Add-ApplicationLog -Module "Twilio" -Message "Invalid AuthToken: must be 32 alphanumeric characters" -Level "WARNING"
+		return $false
+	}
 	# Try to make an actual API call to verify credentials
 	try {
 		$accountSid = $Config.AccountSID
 		$authToken = $Config.AuthToken
 		$endpoint = "https://api.twilio.com/2010-04-01/Accounts/$accountSid.json"
 		$credentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${accountSid}:${authToken}"))
-		$headers = @{ 'Authorisation' = "Basic $credentials" }
-		
+		$headers = @{ 'Authorization' = "Basic $credentials" }
 		$response = Invoke-RestMethod -Uri $endpoint -Method Get -Headers $headers -TimeoutSec 10 -ErrorAction Stop
-		
 		if ($response.sid -eq $accountSid) {
 			Add-ApplicationLog -Module "Twilio" -Message "Twilio credentials validated successfully" -Level "INFO"
 			return $true
@@ -157,13 +64,24 @@ function Test-TwilioCredentials {
 			return $false
 		}
 	} catch {
-		Add-ApplicationLog -Module "Twilio" -Message "Twilio credential validation failed: $($_.Exception.Message)" -Level "ERROR"
+		Add-ApplicationLog -Module "Twilio" -Message "Twilio credential validation failed: $($_.Exception.Message) Stack: $($_.Exception.StackTrace)" -Level "ERROR"
 		return $false
 	}
 }
-Export-ModuleMember -Function 'Test-TwilioCredentials'
+Export-ModuleMember -Function 'Test-TwilioCredentials','ShowAdvancedVoiceDialog','ShowConfigurationDialog'
 
 function Get-TwilioVoiceOptions {
+	[CmdletBinding()]
+	param(
+		[Parameter(Mandatory=$false)]
+		[string]$AccountSID,
+		
+		[Parameter(Mandatory=$false)]
+		[string]$AuthToken,
+		
+		[Parameter(Mandatory=$false)]
+		[bool]$UseCache = $true
+	)
 	<#
 	.SYNOPSIS
 		Returns voice configuration options for Twilio TTS (uses static voice list)
@@ -184,21 +102,10 @@ function Get-TwilioVoiceOptions {
 		Voice selection is done via TwiML <Say> element with voice attribute.
 	#>
 	
-	[CmdletBinding()]
-	param(
-		[Parameter(Mandatory=$false)]
-		[string]$AccountSID,
-		
-		[Parameter(Mandatory=$false)]
-		[string]$AuthToken,
-		
-		[Parameter(Mandatory=$false)]
-		[bool]$UseCache = $true
-	)
-	
 	# Twilio uses static voice list - no API retrieval available
+	# NOTE: Advanced options (Pitch, Volume, Style) are UI-only and not sent to Twilio API. They are stored for future use or Polly/SSML expansion.
 	Add-ApplicationLog -Module "Twilio" -Message "Twilio uses static Polly voice list (no voice listing API available)" -Level "DEBUG"
-	
+
 	return @{
 		Voices = @(
 			# US English - Neural
@@ -325,9 +232,60 @@ class TwilioTTSProvider : TTSProvider {
 		}
 	}
 	
+	<#
+	.SYNOPSIS
+		Processes text-to-speech request for Twilio
+	.DESCRIPTION
+		Uses Twilio API to generate TTS call. Advanced options (Pitch, Volume, Style) are currently collected from the UI but not sent to Twilio API, as TwiML <Say> does not support them directly. They are stored for future use or for Polly/SSML expansion.
+		SECURITY: Never log or expose AuthToken or sensitive values in logs or errors.
+	.PARAMETER text
+		The text to convert to speech
+	.PARAMETER options
+		Hashtable of options (Voice, Rate, Gender, Pitch, Volume, Style, OutputPath)
+	.OUTPUTS
+		Hashtable with Success, Sid, Message, or Error
+	#>
+	# --- Export all public functions and variables at the end for clarity and maintainability ---
+	Export-ModuleMember -Function 'Test-TwilioCredentials', 'ShowAdvancedVoiceDialog', 'ShowConfigurationDialog', 'Get-TwilioVoiceOptions', 'New-TwilioTTSProviderInstance', 'Get-TTSProviderInfo'
+	Export-ModuleMember -Variable 'ProviderOptimisationSettings'
 	[hashtable] ProcessTTS([string]$text, [hashtable]$options) {
-		# Twilio TTS processing logic would go here
-		return @{ Success = $true; Message = "Twilio TTS processing not fully implemented" }
+		try {
+			$accountSid = $this.Configuration["AccountSID"]
+			$authToken = $this.Configuration["AuthToken"]
+			$voice = if ($options["Voice"]) { $options["Voice"] } else { "Polly.Joanna" }
+			$rate = if ($options["Rate"]) { $options["Rate"] } else { 1.0 }
+			$gender = if ($options["Gender"]) { $options["Gender"] } else { "Female" }
+			$outputPath = if ($options["OutputPath"]) { $options["OutputPath"] } else { "TwilioTTSOutput.mp3" }
+			# Advanced options (Pitch, Volume, Style) are collected but not used in Twilio API call
+			$pitch = if ($options["Pitch"]) { $options["Pitch"] } else { 1.0 }
+			$volume = if ($options["Volume"]) { $options["Volume"] } else { 1.0 }
+			$style = if ($options["Style"]) { $options["Style"] } else { "Default" }
+
+			# Build TwiML
+			$twiml = "<Response><Say voice='$voice' rate='$rate'>$text</Say></Response>"
+
+			# Prepare REST API call
+			$endpoint = "https://api.twilio.com/2010-04-01/Accounts/$accountSid/Calls.json"
+			$headers = @{ 'Authorization' = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$accountSid:$authToken")) }
+			$body = @{ TwiML = $twiml }
+
+			try {
+				$response = Invoke-RestMethod -Uri $endpoint -Method Post -Headers $headers -Body $body -TimeoutSec 30 -ErrorAction Stop
+				if ($response.sid) {
+					Add-ApplicationLog -Module "Twilio" -Message "Twilio TTS call created: $($response.sid)" -Level "INFO"
+					return @{ Success = $true; Sid = $response.sid; Message = "Call created" }
+				} else {
+					Add-ApplicationLog -Module "Twilio" -Message "No SID returned from Twilio" -Level "ERROR"
+					return @{ Success = $false; Error = "No SID returned" }
+				}
+			} catch {
+				Add-ApplicationLog -Module "Twilio" -Message "Twilio TTS REST API error: $($_.Exception.Message) Stack: $($_.Exception.StackTrace)" -Level "ERROR"
+				return @{ Success = $false; Error = $_.Exception.Message }
+			}
+		} catch {
+			Add-ApplicationLog -Module "Twilio" -Message "Twilio TTS error: $($_.Exception.Message) Stack: $($_.Exception.StackTrace)" -Level "ERROR"
+			return @{ Success = $false; Error = $_.Exception.Message }
+		}
 	}
 	
 	[bool] ValidateConfiguration([hashtable]$config) {
@@ -358,7 +316,7 @@ class TwilioTTSProvider : TTSProvider {
 		try {
 			$endpoint = "https://api.twilio.com/2010-04-01/Accounts/$accountSid/Voices.json"
 			$credentials = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${accountSid}:${authToken}"))
-			$headers = @{ 'Authorisation' = "Basic $credentials" }
+			$headers = @{ 'Authorization' = "Basic $credentials" }
 			$response = Invoke-RestMethod -Uri $endpoint -Method Get -Headers $headers -TimeoutSec 10
 			
 			if ($response.voices) {
@@ -372,108 +330,15 @@ class TwilioTTSProvider : TTSProvider {
 		}
 	}
 	
-	[hashtable] ShowConfigurationDialog([hashtable]$currentConfig) {
-		# Create Twilio configuration Dialogue
-		$xaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Twilio Configuration" Height="580" Width="700"
-        WindowStartupLocation="CenterScreen"
-        Background="#FF1E1E1E"
-		ResizeMode="CanResize">
-	<Grid Margin="10">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="*"/>
-			<RowDefinition Height="Auto"/>
-		</Grid.RowDefinitions>
-		
-		<!-- API Configuration Header -->
-		<GroupBox Grid.Row="0" Header="API Configuration" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<TextBlock Text="Configure your Twilio account credentials below. Click 'Test Connection' to verify." 
-					   Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="8"/>
-		</GroupBox>
-		
-		<!-- Twilio Credentials Configuration -->
-		<GroupBox Grid.Row="1" Header="Twilio Credentials Configuration" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="Auto"/>
-					<ColumnDefinition Width="*"/>
-				</Grid.ColumnDefinitions>
-				<Grid.RowDefinitions>
-					<RowDefinition Height="Auto"/>
-					<RowDefinition Height="Auto"/>
-				</Grid.RowDefinitions>
-				
-				<!-- Account SID -->
-				<TextBlock Grid.Row="0" Grid.Column="0" Text="Account SID:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,8,8"/>
-				<TextBox x:Name="AccountSidBox" Grid.Row="0" Grid.Column="1" Margin="0,0,0,8" Height="24" VerticalContentAlignment="Centre"/>
-				
-				<!-- Auth Token -->
-				<TextBlock Grid.Row="1" Grid.Column="0" Text="Auth Token:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,8,0"/>
-				<PasswordBox x:Name="AuthTokenBox" Grid.Row="1" Grid.Column="1" Margin="0,0,0,0" Height="24" Padding="5"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Connection Testing -->
-		<GroupBox Grid.Row="2" Header="Connection Testing" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="*"/>
-					<ColumnDefinition Width="Auto"/>
-				</Grid.ColumnDefinitions>
-				
-				<TextBlock x:Name="TestStatus" Grid.Column="0" Text="Ready to test connection..." Foreground="White" VerticalAlignment="Centre"/>
-				<Button x:Name="TestConnectionBtn" Grid.Column="1" Content="🔌 Test Connection" Width="140" Height="28" 
-						Background="#FF28A745" Foreground="White" BorderBrush="#FF1E7E34" BorderThickness="1"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Setup Instructions -->
-		<GroupBox Grid.Row="3" Header="Setup Instructions" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
-				<StackPanel>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">1. Sign in to Twilio Console</Run>
-						<LineBreak/>Visit console.twilio.com and sign in with your Twilio account
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">2. Locate Account Credentials</Run>
-						<LineBreak/>On the dashboard, find your Account SID and Auth Token
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">3. Copy Credentials</Run>
-						<LineBreak/>Copy both the Account SID (starts with 'AC') and Auth Token
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">4. Paste Above</Run>
-						<LineBreak/>Enter your credentials in the fields above
-					</TextBlock>
-					<TextBlock Foreground="#FFFFCC00" TextWrapping="Wrap" Margin="0,8,0,0" FontStyle="Italic">
-						<Run FontWeight="SemiBold">Note:</Run> Twilio pricing applies. Check twilio.com/pricing for current rates.
-					</TextBlock>
-				</StackPanel>
-			</ScrollViewer>
-		</GroupBox>
-		
-		<!-- Buttons -->
-		<StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
-			<Button x:Name="SaveButton" Content="Save &amp; Close" Width="100" Height="28" Background="#FF28A745" Foreground="White" Margin="0,0,8,0"/>
-			<Button x:Name="CancelButton" Content="Cancel" Width="100" Height="28" Background="#FF6C757D" Foreground="White"/>
-		</StackPanel>
-	</Grid>
-</Window>
-"@
-		
+	[hashtable] ShowConfigurationDialog([hashtable]$CurrentConfig) {
 		try {
+			$xamlPath = Join-Path $PSScriptRoot '..\XAML\TwilioConfigDialog.xaml'
+			$xaml = Get-Content $xamlPath -Raw	
 			$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
 			$xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
 			$window = $xamlReaderType::Load($reader)
 			$reader.Close()
-			
+
 			# Get controls
 			$accountSidBox = $window.FindName("AccountSidBox")
 			$authTokenBox = $window.FindName("AuthTokenBox")
@@ -481,34 +346,47 @@ class TwilioTTSProvider : TTSProvider {
 			$testStatus = $window.FindName("TestStatus")
 			$saveBtn = $window.FindName("SaveButton")
 			$cancelBtn = $window.FindName("CancelButton")
-			
-			# Load current values
-			if ($currentConfig -and $currentConfig.AccountSID) {
-				$accountSidBox.Text = $currentConfig.AccountSID
+
+			# Load existing configuration
+			if ($null -eq $CurrentConfig) {
+				Add-ApplicationLog -Module "Twilio" -Message "ShowConfigurationDialog - CurrentConfig is null" -Level "INFO"
+			} elseif ($CurrentConfig -is [hashtable]) {
+				Add-ApplicationLog -Module "Twilio" -Message "ShowConfigurationDialog - CurrentConfig is hashtable with $($CurrentConfig.Count) keys: $($CurrentConfig.Keys -join ', ')" -Level "INFO"
+				if ($CurrentConfig.AccountSID -and -not [string]::IsNullOrWhiteSpace($CurrentConfig.AccountSID)) {
+					$accountSidBox.Text = $CurrentConfig.AccountSID
+					Add-ApplicationLog -Module "Twilio" -Message "Loaded AccountSID into Dialogue (length: $($CurrentConfig.AccountSID.Length))" -Level "INFO"
+				} else {
+					Add-ApplicationLog -Module "Twilio" -Message "CurrentConfig does not have AccountSID or it's empty" -Level "INFO"
+				}
+				if ($CurrentConfig.AuthToken -and -not [string]::IsNullOrWhiteSpace($CurrentConfig.AuthToken)) {
+					$authTokenBox.Password = $CurrentConfig.AuthToken
+					Add-ApplicationLog -Module "Twilio" -Message "Loaded AuthToken into Dialogue (length: $($CurrentConfig.AuthToken.Length))" -Level "INFO"
+				} else {
+					Add-ApplicationLog -Module "Twilio" -Message "CurrentConfig does not have AuthToken or it's empty" -Level "INFO"
+				}
+			} else {
+				Add-ApplicationLog -Module "Twilio" -Message "ShowConfigurationDialog - CurrentConfig is type: $($CurrentConfig.GetType().FullName)" -Level "INFO"
 			}
-			if ($currentConfig -and $currentConfig.AuthToken) {
-				$authTokenBox.Password = $currentConfig.AuthToken
-			}
-			
-			# Test Connection handler
-			$testBtn.add_Click({
+
+			# Test Connection button
+			$testBtn.Add_Click({
 				$testStatus.Text = "Testing..."
 				$testStatus.Foreground = "#FFFFFF00"
-				
+
 				$accountSid = $accountSidBox.Text
 				$authToken = $authTokenBox.Password
-				
+
 				Add-ApplicationLog -Module "Twilio" -Message "Test Connection clicked - AccountSID length: $($accountSid.Length)" -Level "INFO"
-				
+
 				if ([string]::IsNullOrWhiteSpace($accountSid) -or [string]::IsNullOrWhiteSpace($authToken)) {
 					$testStatus.Text = "❌ Enter credentials"
 					$testStatus.Foreground = "#FFFF0000"
 					return
 				}
-				
+
 				$testResult = Test-TwilioCredentials -Config @{ AccountSID = $accountSid; AuthToken = $authToken }
 				Add-ApplicationLog -Module "Twilio" -Message "Test result: $testResult" -Level "INFO"
-				
+
 				if ($testResult) {
 					$testStatus.Text = "✓ Credentials Valid!"
 					$testStatus.Foreground = "#FF28A745"
@@ -517,45 +395,143 @@ class TwilioTTSProvider : TTSProvider {
 					$testStatus.Foreground = "#FFFF0000"
 				}
 			}.GetNewClosure())
-			
-			# Save handler
-			$saveBtn.add_Click({
+
+			# Save button
+			$saveBtn.Add_Click({
 				$accountSid = $accountSidBox.Text
 				$authToken = $authTokenBox.Password
-				
+
 				if ([string]::IsNullOrWhiteSpace($accountSid) -or [string]::IsNullOrWhiteSpace($authToken)) {
 					$msgBoxType = 'System.Windows.MessageBox' -as [type]
-					$msgBoxType::Show("Please enter both Account SID and Auth Token", "Validation Error", 0, 48)
+					if ($msgBoxType) {
+						$msgBoxType::Show("Please enter both Account SID and Auth Token", "Validation Error", 0, 48)
+					}
 					return
 				}
-				
+
 				$window.Tag = @{
 					Success = $true
 					AccountSID = $accountSid
 					AuthToken = $authToken
 				}
-				$window.DialogueResult = $true
+				$window.DialogResult = $true
 				$window.Close()
 			}.GetNewClosure())
-			
-			# Cancel handler
-			$cancelBtn.add_Click({
+
+			# Cancel button
+			$cancelBtn.Add_Click({
 				$window.Tag = @{ Success = $false }
-				$window.DialogueResult = $false
+				$window.DialogResult = $false
 				$window.Close()
 			})
-			
+
 			# Show Dialogue
 			$result = $window.ShowDialog()
-			
+
 			if ($window.Tag -and $window.Tag.Success) {
 				return $window.Tag
 			} else {
 				return @{ Success = $false }
 			}
-			
+
 		} catch {
 			Add-ApplicationLog -Module "Twilio" -Message "ShowConfigurationDialog error: $($_.Exception.Message)" -Level "ERROR"
+			return @{ Success = $false; Error = $_.Exception.Message }
+		}
+	}
+
+	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
+		$xamlPath = Join-Path $PSScriptRoot '..\XAML\TwilioAdvancedVoiceDialog.xaml'
+		$xamlContent = Get-Content $xamlPath -Raw
+		try {
+			$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
+			$xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
+			$window = $xamlReaderType::Load($reader)
+			$reader.Close()
+
+			# Get controls
+			$rateSlider = $window.FindName("RateSlider")
+			$rateValue = $window.FindName("RateValue")
+			$genderComboBox = $window.FindName("GenderComboBox")
+			$pitchSlider = $window.FindName("PitchSlider")
+			$pitchValue = $window.FindName("PitchValue")
+			$volumeSlider = $window.FindName("VolumeSlider")
+			$volumeValue = $window.FindName("VolumeValue")
+			$styleComboBox = $window.FindName("StyleComboBox")
+			$saveBtn = $window.FindName("SaveButton")
+			$cancelBtn = $window.FindName("CancelButton")
+
+			# Load current configuration
+			if ($CurrentConfig) {
+				$rateSlider.Value = if ($CurrentConfig.Rate) { [double]$CurrentConfig.Rate } else { 1.0 }
+				# Gender ComboBox robust selection
+				if ($CurrentConfig.Gender -and $genderComboBox.Items | Where-Object { $_.Content -eq $CurrentConfig.Gender }) {
+					$genderComboBox.SelectedItem = ($genderComboBox.Items | Where-Object { $_.Content -eq $CurrentConfig.Gender })
+				} else {
+					$genderComboBox.SelectedIndex = 0
+				}
+				$pitchSlider.Value = if ($CurrentConfig.Pitch) { [double]$CurrentConfig.Pitch } else { 1.0 }
+				$volumeSlider.Value = if ($CurrentConfig.Volume) { [double]$CurrentConfig.Volume } else { 1.0 }
+				# Style ComboBox robust selection
+				if ($CurrentConfig.Style -and $styleComboBox.Items | Where-Object { $_.Content -eq $CurrentConfig.Style }) {
+					$styleComboBox.SelectedItem = ($styleComboBox.Items | Where-Object { $_.Content -eq $CurrentConfig.Style })
+				} else {
+					$styleComboBox.SelectedIndex = 0
+				}
+			} else {
+				$rateSlider.Value = 1.0
+				$genderComboBox.SelectedIndex = 0
+				$pitchSlider.Value = 1.0
+				$volumeSlider.Value = 1.0
+				$styleComboBox.SelectedIndex = 0
+			}
+
+			# Rate slider value change event
+			if ($rateSlider -and $rateValue) {
+				$rateSlider.Add_ValueChanged({ $rateValue.Text = "$([math]::Round($rateSlider.Value,2))x" }.GetNewClosure())
+				$rateValue.Text = "$([math]::Round($rateSlider.Value,2))x"
+			}
+			if ($pitchSlider -and $pitchValue) {
+				$pitchSlider.Add_ValueChanged({ $pitchValue.Text = "$([math]::Round($pitchSlider.Value,2))" }.GetNewClosure())
+				$pitchValue.Text = "$([math]::Round($pitchSlider.Value,2))"
+			}
+			if ($volumeSlider -and $volumeValue) {
+				$volumeSlider.Add_ValueChanged({ $volumeValue.Text = "$([math]::Round($volumeSlider.Value,2))" }.GetNewClosure())
+				$volumeValue.Text = "$([math]::Round($volumeSlider.Value,2))"
+			}
+
+			# Save button click
+			$saveBtn.Add_Click({
+				$window.Tag = @{
+					Rate = [math]::Round($rateSlider.Value, 2)
+					Gender = if ($genderComboBox.SelectedItem) { $genderComboBox.SelectedItem.Content } else { $null }
+					Pitch = [math]::Round($pitchSlider.Value, 2)
+					Volume = [math]::Round($volumeSlider.Value, 2)
+					Style = if ($styleComboBox.SelectedItem) { $styleComboBox.SelectedItem.Content } else { $null }
+					Success = $true
+				}
+				$window.DialogResult = $true
+				$window.Close()
+			}.GetNewClosure())
+
+			# Cancel button click
+			$cancelBtn.Add_Click({
+				$window.Tag = @{ Success = $false }
+				$window.DialogResult = $false
+				$window.Close()
+			}.GetNewClosure())
+
+			# Show Dialogue
+			$result = $window.ShowDialog()
+
+			if ($window.Tag -and $window.Tag.Success) {
+				return $window.Tag
+			} else {
+				return @{ Success = $false }
+			}
+
+		} catch {
+			Add-ApplicationLog -Module "Twilio" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message) Stack: $($_.Exception.StackTrace)" -Level "ERROR"
 			return @{ Success = $false; Error = $_.Exception.Message }
 		}
 	}

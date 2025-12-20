@@ -1,128 +1,11 @@
-﻿	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
-		try {
-			Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
-			$window = New-Object System.Windows.Window
-			$window.Title = "ElevenLabs Advanced Voice Options"
-			$window.Width = 400
-			$window.Height = 260
-			$window.WindowStartupLocation = 'CenterScreen'
-			$grid = New-Object System.Windows.Controls.Grid
-			$grid.Margin = '16'
-			for ($i=0; $i -lt 4; $i++) { $row = New-Object System.Windows.Controls.RowDefinition; $row.Height = 'Auto'; $grid.RowDefinitions.Add($row) }
-			for ($i=0; $i -lt 2; $i++) { $col = New-Object System.Windows.Controls.ColumnDefinition; $col.Width = 'Auto'; $grid.ColumnDefinitions.Add($col) }
-
-			# Speaking Rate
-			$rateLabel = New-Object System.Windows.Controls.Label
-			$rateLabel.Content = "Speaking Rate:"
-			$rateLabel.Margin = '0,0,8,0'
-			$grid.Children.Add($rateLabel)
-			[System.Windows.Controls.Grid]::SetRow($rateLabel, 0)
-			[System.Windows.Controls.Grid]::SetColumn($rateLabel, 0)
-			$rateSlider = New-Object System.Windows.Controls.Slider
-			$rateSlider.Minimum = 0.5
-			$rateSlider.Maximum = 2.0
-			$rateSlider.Value = if ($CurrentConfig["Rate"]) { [double]$CurrentConfig["Rate"] } else { 1.0 }
-			$rateSlider.TickFrequency = 0.05
-			$rateSlider.IsSnapToTickEnabled = $true
-			$rateSlider.Width = 180
-			$grid.Children.Add($rateSlider)
-			[System.Windows.Controls.Grid]::SetRow($rateSlider, 0)
-			[System.Windows.Controls.Grid]::SetColumn($rateSlider, 1)
-
-			# Pitch
-			$pitchLabel = New-Object System.Windows.Controls.Label
-			$pitchLabel.Content = "Pitch:"
-			$pitchLabel.Margin = '0,8,8,0'
-			$grid.Children.Add($pitchLabel)
-			[System.Windows.Controls.Grid]::SetRow($pitchLabel, 1)
-			[System.Windows.Controls.Grid]::SetColumn($pitchLabel, 0)
-			$pitchSlider = New-Object System.Windows.Controls.Slider
-			$pitchSlider.Minimum = -20
-			$pitchSlider.Maximum = 20
-			$pitchSlider.Value = if ($CurrentConfig["Pitch"]) { [double]$CurrentConfig["Pitch"] } else { 0 }
-			$pitchSlider.TickFrequency = 1
-			$pitchSlider.IsSnapToTickEnabled = $true
-			$pitchSlider.Width = 180
-			$grid.Children.Add($pitchSlider)
-			[System.Windows.Controls.Grid]::SetRow($pitchSlider, 1)
-			[System.Windows.Controls.Grid]::SetColumn($pitchSlider, 1)
-
-			# SSML Support
-			$ssmlLabel = New-Object System.Windows.Controls.Label
-			$ssmlLabel.Content = "Enable SSML:"
-			$ssmlLabel.Margin = '0,8,8,0'
-			$grid.Children.Add($ssmlLabel)
-			[System.Windows.Controls.Grid]::SetRow($ssmlLabel, 2)
-			[System.Windows.Controls.Grid]::SetColumn($ssmlLabel, 0)
-			$ssmlCheck = New-Object System.Windows.Controls.CheckBox
-			$ssmlCheck.IsChecked = if ($CurrentConfig["SSML"] -ne $null) { [bool]$CurrentConfig["SSML"] } else { $false }
-			$grid.Children.Add($ssmlCheck)
-			[System.Windows.Controls.Grid]::SetRow($ssmlCheck, 2)
-			[System.Windows.Controls.Grid]::SetColumn($ssmlCheck, 1)
-
-			# Buttons
-			$btnPanel = New-Object System.Windows.Controls.StackPanel
-			$btnPanel.Orientation = 'Horizontal'
-			$btnPanel.HorizontalAlignment = 'Right'
-			$btnPanel.Margin = '0,16,0,0'
-			$saveBtn = New-Object System.Windows.Controls.Button
-			$saveBtn.Content = "Save"
-			$saveBtn.Width = 80
-			$saveBtn.Margin = '0,0,8,0'
-			$cancelBtn = New-Object System.Windows.Controls.Button
-			$cancelBtn.Content = "Cancel"
-			$cancelBtn.Width = 80
-			$btnPanel.Children.Add($saveBtn)
-			$btnPanel.Children.Add($cancelBtn)
-			$grid.Children.Add($btnPanel)
-			[System.Windows.Controls.Grid]::SetRow($btnPanel, 3)
-			[System.Windows.Controls.Grid]::SetColumnSpan($btnPanel, 2)
-
-			$window.Content = $grid
-			$window.ResizeMode = 'NoResize'
-
-			$window.Tag = $null
-			$saveBtn.Add_Click({
-				$window.Tag = @{
-					Rate = [math]::Round($rateSlider.Value, 2)
-					Pitch = [math]::Round($pitchSlider.Value, 0)
-					SSML = $ssmlCheck.IsChecked
-					Success = $true
-				}
-				$window.DialogResult = $true
-				$window.Close()
-			})
-			$cancelBtn.Add_Click({
-				$window.Tag = @{ Success = $false }
-				$window.DialogResult = $false
-				$window.Close()
-			})
-			$window.ShowDialog() | Out-Null
-			if ($window.Tag -and $window.Tag.Success) {
-				return $window.Tag
-			} else {
-				return @{ Success = $false }
-			}
-		} catch {
-			Add-ApplicationLog -Module "ElevenLabs" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
-			return @{ Success = $false; Error = $_.Exception.Message }
-		}
-	}
-# Exported provider-specific optimisation settings
-$ProviderOptimisationSettings = @{
-	MinPoolSize = 1
-	MaxPoolSize = 3
-	ConnectionTimeout = 30
-}
-Export-ModuleMember -Variable 'ProviderOptimisationSettings'
-# ElevenLabs TTS Provider Module
+﻿# ElevenLabs TTS Provider Module
 # Provides Text-to-Speech synthesis via ElevenLabs API
 
 # Load required assemblies for GUI Dialogues
 Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
 
 if (-not (Get-Module -Name 'Logging')) {
-	Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'Modules\Logging.psm1')
+	Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'modules\Logging.psm1')
 }
 
 function Test-ElevenLabsCredentials {
@@ -296,79 +179,55 @@ function Get-ElevenLabsVoiceOptions {
 }
 Export-ModuleMember -Function 'Get-ElevenLabsVoiceOptions'
 
-# Base TTSProvider class
-class TTSProvider {
-	[string]$Name
-	[hashtable]$Configuration
-	[hashtable]$Capabilities
-	
-	TTSProvider() {
-		$this.Configuration = @{}
-		$this.Capabilities = @{}
-	}
-	
-	[hashtable] ProcessTTS([string]$text, [hashtable]$options) {
-		throw "ProcessTTS must be implemented by derived class"
-	}
-	
-	[bool] ValidateConfiguration([hashtable]$config) {
-		return $true
-	}
-	
-	[array] GetAvailableVoices() {
-		return @()
-	}
-	
-	[hashtable] ShowConfigurationDialog([hashtable]$currentConfig) {
-		return @{ Success = $false; Error = "Not implemented" }
-	}
-}
-
-# ElevenLabs TTS Provider class
-class ElevenLabsTTSProvider : TTSProvider {
-	ElevenLabsTTSProvider([hashtable]$config = $null) {
-		if ($null -eq $config) { $config = @{} }
-		$this.Name = "ElevenLabs"
-		$this.Configuration = $config
-		$this.Capabilities = @{
-			MaxTextLength = 5000
-			SupportedFormats = @("mp3", "pcm")
-			SupportsSSML = $false
-			SupportsNeural = $true
-			RateLimits = @{
-				RequestsPerMinute = 100
-				CharactersPerMonth = 10000
-			}
+		$xamlPath = Join-Path $PSScriptRoot '..\XAML\ElevenLabsAdvancedVoiceDialog.xaml'
+		$xamlContent = Get-Content $xamlPath -Raw
+		$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
+		$window = [Windows.Markup.XamlReader]::Load($reader)
+		$reader.Close()
+		$rateSlider = $window.FindName("RateSlider")
+		$stabilitySlider = $window.FindName("StabilitySlider")
+		$similaritySlider = $window.FindName("SimilaritySlider")
+		$saveBtn = $window.FindName("SaveBtn")
+		$cancelBtn = $window.FindName("CancelBtn")
+		if ($CurrentConfig) {
+			if ($CurrentConfig["Rate"]) { $rateSlider.Value = [double]$CurrentConfig["Rate"] }
+			if ($CurrentConfig["Stability"]) { $stabilitySlider.Value = [double]$CurrentConfig["Stability"] }
+			if ($CurrentConfig["SimilarityBoost"]) { $similaritySlider.Value = [double]$CurrentConfig["SimilarityBoost"] }
 		}
-	}
-	
-	[hashtable] ProcessTTS([string]$text, [hashtable]$options) {
-		# ElevenLabs TTS processing logic
-		if (-not $this.Configuration.ApiKey) {
-			return @{ Success = $false; Error = "API Key not configured" }
-		}
-		
-		try {
-			$headers = @{
-				"xi-api-key" = $this.Configuration.ApiKey
-				"Content-Type" = "application/json"
+		$window.Tag = $null
+		$saveBtn.Add_Click({
+			$window.Tag = @{
+				Rate = [math]::Round($rateSlider.Value, 2)
+				Stability = [math]::Round($stabilitySlider.Value, 2)
+				SimilarityBoost = [math]::Round($similaritySlider.Value, 2)
+				Success = $true
 			}
-			
-			$voiceId = if ($options.VoiceId) { $options.VoiceId } else { "21m00Tcm4TlvDq8ikWAM" } # Default: Rachel
-			$endpoint = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId"
-			
-			$body = @{
-				text = $text
-				model_id = if ($options.Quality -eq 'High') { "eleven_multilingual_v2" } else { "eleven_monolingual_v1" }
-				voice_settings = @{
-					stability = 0.5
-					similarity_boost = 0.75
+			$window.DialogResult = $true
+			$window.Close()
+		}.GetNewClosure())
+		$cancelBtn.Add_Click({
+			$window.Tag = @{ Success = $false }
+			$window.DialogResult = $false
+			$window.Close()
+		}.GetNewClosure())
+		$window.ShowDialog() | Out-Null
+		if ($window.Tag -and $window.Tag.Success) {
+			return $window.Tag
+		} else {
+			return @{ Success = $false }
+		}
+					stability = $stability
+					similarity_boost = $similarity
 				}
+				output_format = $format
 			} | ConvertTo-Json
-			
 			$response = Invoke-RestMethod -Uri $endpoint -Method Post -Headers $headers -Body $body -TimeoutSec 30
-			
-			return @{ Success = $true; AudioData = $response }
+			if ($options.OutputPath) {
+				[System.IO.File]::WriteAllBytes($options.OutputPath, $response)
+				return @{ Success = $true; OutputPath = $options.OutputPath }
+			} else {
+				return @{ Success = $true; AudioData = $response }
+			}
 		} catch {
 			Add-ApplicationLog -Module "ElevenLabs" -Message "TTS processing failed: $($_.Exception.Message)" -Level "ERROR"
 			return @{ Success = $false; Error = $_.Exception.Message }
@@ -555,14 +414,14 @@ class ElevenLabsTTSProvider : TTSProvider {
 					Success = $true
 					ApiKey = $apiKey
 				}
-				$window.DialogueResult = $true
+				$window.DialogResult = $true
 				$window.Close()
 			}.GetNewClosure())
 			
 			# Cancel handler
 			$cancelBtn.add_Click({
 				$window.Tag = @{ Success = $false }
-				$window.DialogueResult = $false
+				$window.DialogResult = $false
 				$window.Close()
 			})
 			
@@ -599,6 +458,100 @@ function Get-TTSProviderInfo {
         Name        = 'ElevenLabs'
         DisplayName = 'ElevenLabs'
         Description = 'ElevenLabs neural text-to-speech service'
+        SupportedFormats = @('mp3', 'pcm')
+        SupportsAdvanced = $true
     }
 }
 Export-ModuleMember -Function Get-TTSProviderInfo
+
+
+# Add ShowAdvancedVoiceDialog as a method of the ElevenLabsTTSProvider class
+class ElevenLabsTTSProvider : TTSProvider {
+	ElevenLabsTTSProvider([hashtable]$config = $null) {
+		if ($null -eq $config) { $config = @{} }
+		$this.Name = "ElevenLabs"
+		$this.Configuration = $config
+		$this.Capabilities = @{
+			MaxTextLength = 10000
+			SupportedFormats = @("mp3", "pcm")
+			SupportsSSML = $true
+			SupportsNeural = $true
+			RateLimits = @{
+				RequestsPerMinute = 100
+				CharactersPerMonth = 100000
+			}
+		}
+	}
+
+	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
+		try {
+			$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+		xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+		Title="ElevenLabs Advanced Voice Options" Height="220" Width="400"
+		WindowStartupLocation="CenterScreen" Background="#FF1E1E1E" ResizeMode="NoResize">
+	<Grid Margin="16">
+		<Grid.RowDefinitions>
+			<RowDefinition Height="Auto"/>
+			<RowDefinition Height="Auto"/>
+			<RowDefinition Height="Auto"/>
+			<RowDefinition Height="Auto"/>
+		</Grid.RowDefinitions>
+		<Grid.ColumnDefinitions>
+			<ColumnDefinition Width="Auto"/>
+			<ColumnDefinition Width="*"/>
+		</Grid.ColumnDefinitions>
+		<Label Grid.Row="0" Grid.Column="0" Content="Speaking Rate:" Margin="0,0,8,0" Foreground="White"/>
+		<Slider x:Name="RateSlider" Grid.Row="0" Grid.Column="1" Minimum="0.5" Maximum="2.0" Value="1.0" TickFrequency="0.05" IsSnapToTickEnabled="True" Width="180"/>
+		<Label Grid.Row="1" Grid.Column="0" Content="Stability:" Margin="0,8,8,0" Foreground="White"/>
+		<Slider x:Name="StabilitySlider" Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="1" Value="0.5" TickFrequency="0.01" IsSnapToTickEnabled="True" Width="180"/>
+		<Label Grid.Row="2" Grid.Column="0" Content="Similarity Boost:" Margin="0,8,8,0" Foreground="White"/>
+		<Slider x:Name="SimilaritySlider" Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="1" Value="0.75" TickFrequency="0.01" IsSnapToTickEnabled="True" Width="180"/>
+		<StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+			<Button x:Name="SaveBtn" Content="Save" Width="80" Margin="0,0,8,0"/>
+			<Button x:Name="CancelBtn" Content="Cancel" Width="80"/>
+		</StackPanel>
+	</Grid>
+</Window>
+"@
+			$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
+			$window = [Windows.Markup.XamlReader]::Load($reader)
+			$reader.Close()
+			$rateSlider = $window.FindName("RateSlider")
+			$stabilitySlider = $window.FindName("StabilitySlider")
+			$similaritySlider = $window.FindName("SimilaritySlider")
+			$saveBtn = $window.FindName("SaveBtn")
+			$cancelBtn = $window.FindName("CancelBtn")
+			if ($CurrentConfig) {
+				if ($CurrentConfig["Rate"]) { $rateSlider.Value = [double]$CurrentConfig["Rate"] }
+				if ($CurrentConfig["Stability"]) { $stabilitySlider.Value = [double]$CurrentConfig["Stability"] }
+				if ($CurrentConfig["SimilarityBoost"]) { $similaritySlider.Value = [double]$CurrentConfig["SimilarityBoost"] }
+			}
+			$window.Tag = $null
+			$saveBtn.Add_Click({
+				$window.Tag = @{
+					Rate = [math]::Round($rateSlider.Value, 2)
+					Stability = [math]::Round($stabilitySlider.Value, 2)
+					SimilarityBoost = [math]::Round($similaritySlider.Value, 2)
+					Success = $true
+				}
+				$window.DialogResult = $true
+				$window.Close()
+			})
+			$cancelBtn.Add_Click({
+				$window.Tag = @{ Success = $false }
+				$window.DialogResult = $false
+				$window.Close()
+			})
+			$window.ShowDialog() | Out-Null
+			if ($window.Tag -and $window.Tag.Success) {
+				return $window.Tag
+			} else {
+				return @{ Success = $false }
+			}
+		} catch {
+			Add-ApplicationLog -Module "ElevenLabs" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
+			return @{ Success = $false; Error = $_.Exception.Message }
+		}
+	}
+}

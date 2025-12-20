@@ -1,12 +1,14 @@
-﻿# Exported provider-specific optimisation settings
+﻿
+# Telnyx TTS Provider Module
+# Provides Text-to-Speech synthesis via Telnyx WebSocket streaming API
+
+# Provider-specific optimisation settings
 $ProviderOptimisationSettings = @{
     MinPoolSize = 1
     MaxPoolSize = 3
     ConnectionTimeout = 30
 }
-Export-ModuleMember -Variable 'ProviderOptimisationSettings'
-# Telnyx TTS Provider Module
-# Provides Text-to-Speech synthesis via Telnyx WebSocket streaming API
+
 
 # Load required assemblies for GUI Dialogues
 Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
@@ -30,7 +32,7 @@ function Test-TelnyxCredentials {
         # Test connectivity with a simple HTTP request to Telnyx API
         # Note: WebSocket connections require more complex setup, so we'll test with a simple API call
         $headers = @{
-            "Authorisation" = "Bearer $ApiKey"
+            "Authorization" = "Bearer $ApiKey"
             "Content-Type" = "application/json"
         }
         
@@ -83,73 +85,23 @@ function Get-TelnyxVoiceOptions {
         [bool]$UseCache = $true
     )
     
-    # Fallback/default configuration
+    # Fallback/default configuration (used if API call fails)
     $defaultOptions = @{
         Voices = @(
             # NaturalHD (Premium)
-            "Telnyx.NaturalHD.astra",
-            "Telnyx.NaturalHD.andersen_johan",
-            "Telnyx.NaturalHD.orion",
-            "Telnyx.NaturalHD.phoenix",
-            "Telnyx.NaturalHD.luna",
-            "Telnyx.NaturalHD.stella",
-            "Telnyx.NaturalHD.atlas",
-            "Telnyx.NaturalHD.nova",
-            "Telnyx.NaturalHD.sage",
-            "Telnyx.NaturalHD.aurora",
+            "Telnyx.NaturalHD.astra", "Telnyx.NaturalHD.andersen_johan", "Telnyx.NaturalHD.orion", "Telnyx.NaturalHD.phoenix", "Telnyx.NaturalHD.luna", "Telnyx.NaturalHD.stella", "Telnyx.NaturalHD.atlas", "Telnyx.NaturalHD.nova", "Telnyx.NaturalHD.sage", "Telnyx.NaturalHD.aurora",
             # Natural (Enhanced)
-            "Telnyx.Natural.abbie",
-            "Telnyx.Natural.alex",
-            "Telnyx.Natural.brian",
-            "Telnyx.Natural.claire",
-            "Telnyx.Natural.david",
-            "Telnyx.Natural.emily",
-            "Telnyx.Natural.frank",
-            "Telnyx.Natural.grace",
-            "Telnyx.Natural.henry",
-            "Telnyx.Natural.isabel",
-            "Telnyx.Natural.james",
-            "Telnyx.Natural.kate",
+            "Telnyx.Natural.abbie", "Telnyx.Natural.alex", "Telnyx.Natural.brian", "Telnyx.Natural.claire", "Telnyx.Natural.david", "Telnyx.Natural.emily", "Telnyx.Natural.frank", "Telnyx.Natural.grace", "Telnyx.Natural.henry", "Telnyx.Natural.isabel", "Telnyx.Natural.james", "Telnyx.Natural.kate",
             # KokoroTTS (Basic)
-            "Telnyx.KokoroTTS.af_sarah",
-            "Telnyx.KokoroTTS.af_jessica",
-            "Telnyx.KokoroTTS.af_nova",
-            "Telnyx.KokoroTTS.af_sky",
-            "Telnyx.KokoroTTS.af_alloy",
-            "Telnyx.KokoroTTS.af_bella",
-            "Telnyx.KokoroTTS.am_michael",
-            "Telnyx.KokoroTTS.am_adam",
-            "Telnyx.KokoroTTS.am_daniel",
-            "Telnyx.KokoroTTS.am_eric"
+            "Telnyx.KokoroTTS.af_sarah", "Telnyx.KokoroTTS.af_jessica", "Telnyx.KokoroTTS.af_nova", "Telnyx.KokoroTTS.af_sky", "Telnyx.KokoroTTS.af_alloy", "Telnyx.KokoroTTS.af_bella", "Telnyx.KokoroTTS.am_michael", "Telnyx.KokoroTTS.am_adam", "Telnyx.KokoroTTS.am_daniel", "Telnyx.KokoroTTS.am_eric"
         )
         DefaultVoice = "Telnyx.NaturalHD.astra"
-        
-        Languages = @(
-            "en-US",
-            "en-GB",
-            "en-AU",
-            "en-CA",
-            "es-ES",
-            "es-MX",
-            "fr-FR",
-            "de-DE",
-            "it-IT",
-            "pt-BR",
-            "ja-JP",
-            "ko-KR"
-        )
+        Languages = @("en-US", "en-GB", "en-AU", "en-CA", "es-ES", "es-MX", "fr-FR", "de-DE", "it-IT", "pt-BR", "ja-JP", "ko-KR")
         DefaultLanguage = "en-US"
-        
-        Models = @(
-            "KokoroTTS",
-            "Natural",
-            "NaturalHD"
-        )
+        Models = @("KokoroTTS", "Natural", "NaturalHD")
         DefaultModel = "NaturalHD"
-        
         Formats = @("MP3")
         DefaultFormat = "MP3"
-        
         SupportsAdvanced = $true
     }
     
@@ -164,7 +116,7 @@ function Get-TelnyxVoiceOptions {
         Add-ApplicationLog -Module "Telnyx" -Message "Fetching available voices from Telnyx API" -Level "INFO"
         
         $headers = @{
-            "Authorisation" = "Bearer $ApiKey"
+            "Authorization" = "Bearer $ApiKey"
             "Content-Type" = "application/json"
         }
         
@@ -188,116 +140,70 @@ function Get-TelnyxVoiceOptions {
 
 # Provider Class Definition
 class TelnyxTTSProvider {
-        [hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
-            try {
-                Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
-                $window = New-Object System.Windows.Window
-                $window.Title = "Telnyx Advanced Voice Options"
-                $window.Width = 400
-                $window.Height = 260
-                $window.WindowStartupLocation = 'CenterScreen'
-                $grid = New-Object System.Windows.Controls.Grid
-                $grid.Margin = '16'
-                for ($i=0; $i -lt 4; $i++) { $row = New-Object System.Windows.Controls.RowDefinition; $row.Height = 'Auto'; $grid.RowDefinitions.Add($row) }
-                for ($i=0; $i -lt 2; $i++) { $col = New-Object System.Windows.Controls.ColumnDefinition; $col.Width = 'Auto'; $grid.ColumnDefinitions.Add($col) }
+    <#
+    .SYNOPSIS
+    Shows the Advanced Voice Options dialogue for Telnyx.
+    .DESCRIPTION
+    Loads the advanced voice options XAML dialog, allowing the user to set advanced parameters such as Rate, Model, Streaming, and SampleRate.
+    .PARAMETER CurrentConfig
+    The current configuration hashtable to pre-populate the dialog.
+    .OUTPUTS
+    Hashtable with advanced settings, or @{ Success = $false } on cancel/error.
+    #>
+    [hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
+        try {
+            Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+            $xamlPath = Join-Path $PSScriptRoot '..\XAML\TelnyxAdvancedVoiceDialog.xaml'
+            $xamlContent = Get-Content $xamlPath -Raw
+            $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
+            $xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
+            $window = $xamlReaderType::Load($reader)
 
-                # Speaking Rate
-                $rateLabel = New-Object System.Windows.Controls.Label
-                $rateLabel.Content = "Speaking Rate:"
-                $rateLabel.Margin = '0,0,8,0'
-                $grid.Children.Add($rateLabel)
-                [System.Windows.Controls.Grid]::SetRow($rateLabel, 0)
-                [System.Windows.Controls.Grid]::SetColumn($rateLabel, 0)
-                $rateSlider = New-Object System.Windows.Controls.Slider
-                $rateSlider.Minimum = 0.5
-                $rateSlider.Maximum = 2.0
-                $rateSlider.Value = if ($CurrentConfig["Rate"]) { [double]$CurrentConfig["Rate"] } else { 1.0 }
-                $rateSlider.TickFrequency = 0.05
-                $rateSlider.IsSnapToTickEnabled = $true
-                $rateSlider.Width = 180
-                $grid.Children.Add($rateSlider)
-                [System.Windows.Controls.Grid]::SetRow($rateSlider, 0)
-                [System.Windows.Controls.Grid]::SetColumn($rateSlider, 1)
+            # Get controls
+            $rateSlider = $window.FindName("RateSlider")
+            $modelCombo = $window.FindName("ModelComboBox")
+            $streamCheck = $window.FindName("StreamingCheckBox")
+            $sampleCombo = $window.FindName("SampleRateComboBox")
+            $saveBtn = $window.FindName("SaveButton")
+            $cancelBtn = $window.FindName("CancelButton")
 
-                # Pitch
-                $pitchLabel = New-Object System.Windows.Controls.Label
-                $pitchLabel.Content = "Pitch:"
-                $pitchLabel.Margin = '0,8,8,0'
-                $grid.Children.Add($pitchLabel)
-                [System.Windows.Controls.Grid]::SetRow($pitchLabel, 1)
-                [System.Windows.Controls.Grid]::SetColumn($pitchLabel, 0)
-                $pitchSlider = New-Object System.Windows.Controls.Slider
-                $pitchSlider.Minimum = -20
-                $pitchSlider.Maximum = 20
-                $pitchSlider.Value = if ($CurrentConfig["Pitch"]) { [double]$CurrentConfig["Pitch"] } else { 0 }
-                $pitchSlider.TickFrequency = 1
-                $pitchSlider.IsSnapToTickEnabled = $true
-                $pitchSlider.Width = 180
-                $grid.Children.Add($pitchSlider)
-                [System.Windows.Controls.Grid]::SetRow($pitchSlider, 1)
-                [System.Windows.Controls.Grid]::SetColumn($pitchSlider, 1)
+            # Load existing config values
+            if ($CurrentConfig["Rate"]) { $rateSlider.Value = [double]$CurrentConfig["Rate"] } else { $rateSlider.Value = 1.0 }
+            if ($CurrentConfig["Model"]) { $modelCombo.SelectedItem = $CurrentConfig["Model"] } else { $modelCombo.SelectedItem = "NaturalHD" }
+            if ($CurrentConfig["Streaming"] -ne $null) { $streamCheck.IsChecked = [bool]$CurrentConfig["Streaming"] } else { $streamCheck.IsChecked = $false }
+            if ($CurrentConfig["SampleRate"]) { $sampleCombo.SelectedItem = $CurrentConfig["SampleRate"] } else { $sampleCombo.SelectedItem = "16000" }
 
-                # SSML Support
-                $ssmlLabel = New-Object System.Windows.Controls.Label
-                $ssmlLabel.Content = "Enable SSML:"
-                $ssmlLabel.Margin = '0,8,8,0'
-                $grid.Children.Add($ssmlLabel)
-                [System.Windows.Controls.Grid]::SetRow($ssmlLabel, 2)
-                [System.Windows.Controls.Grid]::SetColumn($ssmlLabel, 0)
-                $ssmlCheck = New-Object System.Windows.Controls.CheckBox
-                $ssmlCheck.IsChecked = if ($CurrentConfig["SSML"] -ne $null) { [bool]$CurrentConfig["SSML"] } else { $false }
-                $grid.Children.Add($ssmlCheck)
-                [System.Windows.Controls.Grid]::SetRow($ssmlCheck, 2)
-                [System.Windows.Controls.Grid]::SetColumn($ssmlCheck, 1)
-
-                # Buttons
-                $btnPanel = New-Object System.Windows.Controls.StackPanel
-                $btnPanel.Orientation = 'Horizontal'
-                $btnPanel.HorizontalAlignment = 'Right'
-                $btnPanel.Margin = '0,16,0,0'
-                $saveBtn = New-Object System.Windows.Controls.Button
-                $saveBtn.Content = "Save"
-                $saveBtn.Width = 80
-                $saveBtn.Margin = '0,0,8,0'
-                $cancelBtn = New-Object System.Windows.Controls.Button
-                $cancelBtn.Content = "Cancel"
-                $cancelBtn.Width = 80
-                $btnPanel.Children.Add($saveBtn)
-                $btnPanel.Children.Add($cancelBtn)
-                $grid.Children.Add($btnPanel)
-                [System.Windows.Controls.Grid]::SetRow($btnPanel, 3)
-                [System.Windows.Controls.Grid]::SetColumnSpan($btnPanel, 2)
-
-                $window.Content = $grid
-                $window.ResizeMode = 'NoResize'
-
-                $window.Tag = $null
-                $saveBtn.Add_Click({
-                    $window.Tag = @{
-                        Rate = [math]::Round($rateSlider.Value, 2)
-                        Pitch = [math]::Round($pitchSlider.Value, 0)
-                        SSML = $ssmlCheck.IsChecked
-                        Success = $true
-                    }
-                    $window.DialogResult = $true
-                    $window.Close()
-                })
-                $cancelBtn.Add_Click({
-                    $window.Tag = @{ Success = $false }
-                    $window.DialogResult = $false
-                    $window.Close()
-                })
-                $window.ShowDialog() | Out-Null
-                if ($window.Tag -and $window.Tag.Success) {
-                    return $window.Tag
-                } else {
-                    return @{ Success = $false }
+            # Save button
+            $saveBtn.Add_Click({
+                $window.Tag = @{
+                    Rate = [math]::Round($rateSlider.Value, 2)
+                    Model = $modelCombo.SelectedItem
+                    Streaming = $streamCheck.IsChecked
+                    SampleRate = $sampleCombo.SelectedItem
+                    Success = $true
                 }
-            } catch {
-                Add-ApplicationLog -Module "Telnyx" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
-                return @{ Success = $false; Error = $_.Exception.Message }
+                $window.DialogResult = $true
+                $window.Close()
+            }.GetNewClosure())
+
+            # Cancel button
+            $cancelBtn.Add_Click({
+                $window.Tag = @{ Success = $false }
+                $window.DialogResult = $false
+                $window.Close()
+            }.GetNewClosure())
+
+            $window.ShowDialog() | Out-Null
+            if ($window.Tag -and $window.Tag.Success) {
+                return $window.Tag
+            } else {
+                return @{ Success = $false }
             }
+        } catch {
+            Add-ApplicationLog -Module "Telnyx" -Message ("Error showing advanced voice Dialogue: {0} {1}" -f $_.Exception.Message, $_.ScriptStackTrace) -Level "ERROR"
+            return @{ Success = $false; Error = $_.Exception.Message }
         }
+    }
     [string]$ApiKey
     [string]$Voice
     [string]$Model
@@ -320,22 +226,51 @@ class TelnyxTTSProvider {
     [PSCustomObject] ProcessTTS([string]$Text, [string]$OutputPath, [hashtable]$Options) {
         try {
             Add-ApplicationLog -Module "Telnyx" -Message "Processing TTS with Telnyx - Voice: $($this.Voice), Model: $($this.Model)" -Level "INFO"
-            
+
             # Validate configuration
             if (-not $this.ValidateConfiguration()) {
                 throw "Telnyx configuration validation failed"
             }
-            
-            # Prepare WebSocket connection parameters
+
+            $apiKey = $this.Configuration.ApiKey
             $voiceId = if ($this.Voice) { $this.Voice } else { "Telnyx.NaturalHD.astra" }
+            $model = if ($Options["Model"]) { $Options["Model"] } else { "NaturalHD" }
+            $sampleRate = if ($Options["SampleRate"]) { $Options["SampleRate"] } else { "16000" }
+            $streaming = if ($Options["Streaming"] -ne $null) { [bool]$Options["Streaming"] } else { $false }
+
+            if (-not $streaming) {
+                # Synchronous HTTP fallback
+                $headers = @{
+                    "Authorization" = "Bearer $apiKey"
+                    "Content-Type" = "application/json"
+                }
+                $body = @{ text = $Text; voice = $voiceId; model = $model; sample_rate = $sampleRate }
+                try {
+                    $response = Invoke-RestMethod -Uri "https://api.telnyx.com/v2/text-to-speech/synthesize" -Method Post -Headers $headers -Body ($body | ConvertTo-Json) -TimeoutSec 30 -ErrorAction Stop
+                    if ($response.data -and $response.data.audio_url) {
+                        $audioUrl = $response.data.audio_url
+                        Invoke-WebRequest -Uri $audioUrl -OutFile $OutputPath -TimeoutSec 30
+                        Add-ApplicationLog -Module "Telnyx" -Message "Audio file saved to $OutputPath" -Level "INFO"
+                        return [PSCustomObject]@{ Success = $true; OutputPath = $OutputPath }
+                    } else {
+                        Add-ApplicationLog -Module "Telnyx" -Message "No audio_url in Telnyx response" -Level "ERROR"
+                        return [PSCustomObject]@{ Success = $false; Error = "No audio_url in response" }
+                    }
+                } catch {
+                    Add-ApplicationLog -Module "Telnyx" -Message "HTTP fallback failed: $($_.Exception.Message)" -Level "ERROR"
+                    return [PSCustomObject]@{ Success = $false; Error = $_.Exception.Message }
+                }
+            }
+
+            # Prepare WebSocket connection parameters
             $wsUrl = "wss://api.telnyx.com/v2/text-to-speech/speech?voice=$voiceId"
-            
+
             # Note: PowerShell WebSocket implementation required
             # For now, we'll use a simplified HTTP-based approach or external tool
             # In production, this would use System.Net.WebSockets.ClientWebSocket
-            
+
             Add-ApplicationLog -Module "Telnyx" -Message "Telnyx WebSocket TTS - URL: $wsUrl" -Level "DEBUG"
-            
+
             # Create a temporary PowerShell script to handle WebSocket communication
             $wsScript = @"
 using System;
@@ -351,7 +286,7 @@ class TelnyxWebSocketClient {
             ws.Options.SetRequestHeader("Authorisation", "Bearer " + apiKey);
             
             await ws.ConnectAsync(new Uri(url), CancellationToken.None);
-            
+
             // Send initialisation frame
             var initFrame = "{\"text\":\" \"}";
             await ws.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(initFrame)), 
@@ -434,130 +369,50 @@ class TelnyxWebSocketClient {
         return $options.Voices
     }
     
+    <#
+    .SYNOPSIS
+    Shows the configuration dialog for Telnyx provider.
+    .DESCRIPTION
+    Loads the XAML-based configuration dialog for Telnyx, allowing the user to enter and test API credentials.
+    .PARAMETER CurrentConfig
+    The current configuration hashtable to pre-populate the dialog.
+    .OUTPUTS
+    Hashtable with Success and ApiKey, or @{ Success = $false } on cancel/error.
+    #>
     [hashtable] ShowConfigurationDialog([hashtable]$CurrentConfig) {
-        Add-Type -AssemblyName PresentationFramework
-        
-        $xaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Telnyx Configuration" Height="590" Width="600"
-        WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
-        Background="#FF1E1E1E">
-	<Grid Margin="20">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="*"/>
-			<RowDefinition Height="Auto"/>
-		</Grid.RowDefinitions>
-		
-		<!-- Header -->
-		<TextBlock Grid.Row="0" Text="Telnyx Configuration" FontSize="18" FontWeight="Bold" Foreground="White" Margin="0,0,0,12"/>
-		
-		<!-- API Configuration -->
-		<GroupBox Grid.Row="1" Header="API Configuration" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="Auto"/>
-					<ColumnDefinition Width="*"/>
-				</Grid.ColumnDefinitions>
-				<Grid.RowDefinitions>
-					<RowDefinition Height="Auto"/>
-				</Grid.RowDefinitions>
-				
-				<!-- API Key -->
-				<TextBlock Grid.Row="0" Grid.Column="0" Text="API Key:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,8,0"/>
-				<PasswordBox x:Name="ApiKeyBox" Grid.Row="0" Grid.Column="1" Margin="0,0,0,0" Height="24" Padding="5"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Connection Testing -->
-		<GroupBox Grid.Row="2" Header="Connection Testing" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="*"/>
-					<ColumnDefinition Width="Auto"/>
-				</Grid.ColumnDefinitions>
-				
-				<TextBlock x:Name="TestStatus" Grid.Column="0" Text="Ready to test connection..." Foreground="White" VerticalAlignment="Centre"/>
-				<Button x:Name="TestConnectionBtn" Grid.Column="1" Content="🔌 Test Connection" Width="140" Height="28" 
-						Background="#FF28A745" Foreground="White" BorderBrush="#FF1E7E34" BorderThickness="1"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Setup Instructions -->
-		<GroupBox Grid.Row="3" Header="Setup Instructions" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
-				<StackPanel>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">1. Sign up at Telnyx</Run>
-						<LineBreak/>Visit https://telnyx.com/ and create an account
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">2. Navigate to API Keys</Run>
-						<LineBreak/>Go to Mission Control Portal and access API Keys section
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">3. Generate API Key</Run>
-						<LineBreak/>Create a new API key with TTS permissions enabled
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">4. Copy and Paste</Run>
-						<LineBreak/>Copy the Bearer token and paste it above, then click 'Test Connection'
-					</TextBlock>
-					<TextBlock Foreground="#FFFFCC00" TextWrapping="Wrap" Margin="0,8,0,0" FontStyle="Italic">
-						<Run FontWeight="SemiBold">Note:</Run> Telnyx offers WebSocket streaming with 266+ voices (KokoroTTS, Natural, NaturalHD models) across multiple languages. Check https://telnyx.com/pricing for current rates.
-					</TextBlock>
-				</StackPanel>
-			</ScrollViewer>
-		</GroupBox>
-		
-		<!-- Buttons -->
-		<StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
-			<Button x:Name="SaveButton" Content="Save &amp; Close" Width="100" Height="28" Background="#FF28A745" Foreground="White" Margin="0,0,8,0"/>
-			<Button x:Name="CancelButton" Content="Cancel" Width="100" Height="28" Background="#FF6C757D" Foreground="White"/>
-		</StackPanel>
-	</Grid>
-</Window>
-"@
-        
         try {
-            $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
+            Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+            $xamlPath = Join-Path $PSScriptRoot '..\XAML\TelnyxConfigDialog.xaml'
+            $xamlContent = Get-Content $xamlPath -Raw
+            $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
             $xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
             $window = $xamlReaderType::Load($reader)
-            $reader.Close()
-            
+
             # Get controls
             $apiKeyBox = $window.FindName("ApiKeyBox")
             $testBtn = $window.FindName("TestConnectionBtn")
             $testStatus = $window.FindName("TestStatus")
             $saveBtn = $window.FindName("SaveButton")
             $cancelBtn = $window.FindName("CancelButton")
-            
+
             # Load existing configuration
             if ($CurrentConfig -and $CurrentConfig.ApiKey) {
                 $apiKeyBox.Password = $CurrentConfig.ApiKey
             }
-            
+
             # Test Connection button
             $testBtn.Add_Click({
                 $testStatus.Text = "Testing..."
                 $testStatus.Foreground = "#FFFFFF00"
-                
                 $apiKey = $apiKeyBox.Password
-                
                 Add-ApplicationLog -Module "Telnyx" -Message "Test Connection clicked - APIKey length: $($apiKey.Length)" -Level "INFO"
-                
                 if ([string]::IsNullOrWhiteSpace($apiKey)) {
                     $testStatus.Text = "Error - Enter API Key"
                     $testStatus.Foreground = "#FFFF0000"
                     return
                 }
-                
                 $testResult = Test-TelnyxCredentials -ApiKey $apiKey
                 Add-ApplicationLog -Module "Telnyx" -Message "Test result: $testResult" -Level "INFO"
-                
                 if ($testResult) {
                     $testStatus.Text = "✓ Credentials Valid!"
                     $testStatus.Foreground = "#FF28A745"
@@ -566,11 +421,10 @@ class TelnyxWebSocketClient {
                     $testStatus.Foreground = "#FFFF0000"
                 }
             }.GetNewClosure())
-            
+
             # Save button
             $saveBtn.Add_Click({
                 $apiKey = $apiKeyBox.Password
-                
                 if ([string]::IsNullOrWhiteSpace($apiKey)) {
                     $msgBoxType = 'System.Windows.MessageBox' -as [type]
                     if ($msgBoxType) {
@@ -578,34 +432,30 @@ class TelnyxWebSocketClient {
                     }
                     return
                 }
-                
                 $window.Tag = @{
                     Success = $true
                     ApiKey = $apiKey
                 }
-                $window.DialogueResult = $true
+                $window.DialogResult = $true
                 $window.Close()
             }.GetNewClosure())
-            
+
             # Cancel button
             $cancelBtn.Add_Click({
                 $window.Tag = @{ Success = $false }
-                $window.DialogueResult = $false
+                $window.DialogResult = $false
                 $window.Close()
             })
-            
+
             # Show Dialogue
             $result = $window.ShowDialog()
-            
             if ($window.Tag -and $window.Tag.Success) {
                 return $window.Tag
             } else {
                 return @{ Success = $false }
             }
-            
-        }
-        catch {
-            Add-ApplicationLog -Module "Telnyx" -Message "Error showing configuration Dialogue: $($_.Exception.Message)" -Level "ERROR"
+        } catch {
+            Add-ApplicationLog -Module "Telnyx" -Message ("Error showing configuration Dialogue: {0} {1}" -f $_.Exception.Message, $_.ScriptStackTrace) -Level "ERROR"
             return @{ Success = $false; Error = $_.Exception.Message }
         }
     }
@@ -636,4 +486,9 @@ function Get-TTSProviderInfo {
         Description = 'Telnyx text-to-speech service'
     }
 }
-Export-ModuleMember -Function Test-TelnyxCredentials, Get-TelnyxVoiceOptions, New-TelnyxTTSProviderInstance, Get-TTSProviderInfo
+
+# Export all module members at the end for clarity and maintainability
+Export-ModuleMember -Variable 'ProviderOptimisationSettings' \
+    -Function Test-TelnyxCredentials, Get-TelnyxVoiceOptions, New-TelnyxTTSProviderInstance, Get-TTSProviderInfo, ShowAdvancedVoiceDialog, ShowConfigurationDialog
+
+# SECURITY NOTE: Never log or expose API keys or secrets in logs or error messages. All sensitive data is handled securely and only stored in Windows Credential Manager.

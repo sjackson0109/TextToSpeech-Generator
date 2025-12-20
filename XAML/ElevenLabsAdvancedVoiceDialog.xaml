@@ -1,0 +1,27 @@
+<Window x:Class="ElevenLabsAdvancedVoiceDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ElevenLabs Advanced Voice Options" Height="260" Width="420">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Label Content="Stability:" Grid.Row="0" Grid.Column="0" Margin="0,0,8,8"/>
+        <Slider x:Name="StabilitySlider" Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="1" Value="0.5" TickFrequency="0.01" IsSnapToTickEnabled="True" Width="180"/>
+        <Label Content="Similarity Boost:" Grid.Row="1" Grid.Column="0" Margin="0,0,8,8"/>
+        <Slider x:Name="SimilaritySlider" Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="1" Value="0.5" TickFrequency="0.01" IsSnapToTickEnabled="True" Width="180"/>
+        <Label Content="Style:" Grid.Row="2" Grid.Column="0" Margin="0,0,8,8"/>
+        <ComboBox x:Name="StyleCombo" Grid.Row="2" Grid.Column="1" Margin="0,0,0,8"/>
+        <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button x:Name="SaveButton" Content="Save" Width="80" Margin="0,0,8,0"/>
+            <Button x:Name="CancelButton" Content="Cancel" Width="80"/>
+        </StackPanel>
+    </Grid>
+</Window>

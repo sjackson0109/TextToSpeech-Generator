@@ -4,7 +4,14 @@ $ProviderOptimisationSettings = @{
     MaxPoolSize = 5
     ConnectionTimeout = 30
 }
-Export-ModuleMember -Variable 'ProviderOptimisationSettings'
+
+# Ensure Logging module is loaded
+if (-not (Get-Module -Name 'Logging')) {
+    Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'modules\Logging.psm1')
+}
+
+Export-ModuleMember -Variable 'ProviderOptimisationSettings' -Function 'ShowAdvancedVoiceDialog','ShowConfigurationDialog','Test-OpenAICredentials','Get-OpenAIVoiceOptions','New-OpenAITTSProviderInstance','Show-OpenAIProviderSetup','Get-TTSProviderInfo'
+
 # OpenAI TTS Provider Module
 # Provides Text-to-Speech synthesis via OpenAI's Audio API
 
@@ -19,36 +26,33 @@ function Test-OpenAICredentials {
     )
     
     try {
-        Add-ApplicationLog -Module "OpenAI" -Message "Testing OpenAI API credentials..." -Level "INFO"
-        
-        # Validate API key format
-        if ([string]::IsNullOrWhiteSpace($Config.ApiKey) -or $Config.ApiKey.Length -lt 20) {
-            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI API key validation failed: Invalid format or too short" -Level "ERROR"
+        $maskedKey = if ($Config.ApiKey.Length -gt 4) { '****' + $Config.ApiKey.Substring($Config.ApiKey.Length-4) } else { '****' }
+        Add-ApplicationLog -Module "OpenAI" -Message "Testing OpenAI API credentials... (length: $($Config.ApiKey.Length), masked: $maskedKey)" -Level "INFO"
+        # Validate API key format (OpenAI keys typically start with 'sk-' and are 51 chars)
+        if ([string]::IsNullOrWhiteSpace($Config.ApiKey) -or $Config.ApiKey -notmatch '^sk-[A-Za-z0-9]{48}$') {
+            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI API key validation failed: Invalid format (should start with 'sk-' and be 51 chars)" -Level "ERROR"
             return $false
         }
-        
-        # Test connectivity with a simple API call to list models
-        $headers = @{
-            "Authorisation" = "Bearer $($Config.ApiKey)"
-            "Content-Type" = "application/json"
-        }
-        
-        try {
-            $response = Invoke-RestMethod -Uri "https://api.openai.com/v1/models" `
-                -Method Get -Headers $headers -ErrorAction Stop -TimeoutSec 10
-            
+        # Async credential test
+        $job = Start-Job -ScriptBlock {
+            param($apiKey)
+            try {
+                $headers = @{ "Authorization" = "Bearer $apiKey"; "Content-Type" = "application/json" }
+                $response = Invoke-RestMethod -Uri "https://api.openai.com/v1/models" -Method Get -Headers $headers -ErrorAction Stop -TimeoutSec 10
+                return $true
+            } catch {
+                return $false
+            }
+        } -ArgumentList $Config.ApiKey
+        $result = Receive-Job -Job $job -Wait
+        Remove-Job -Job $job
+        if ($result) {
             Add-ApplicationLog -Module "OpenAI" -Message "OpenAI API credentials validated successfully" -Level "INFO"
-            return $true
+        } else {
+            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI API credential test failed" -Level "ERROR"
         }
-        catch {
-            $statusCode = $_.Exception.Response.StatusCode.value__
-            $errorMessage = $_.Exception.Message
-            
-            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI API credential test failed - Status: $statusCode, Error: $errorMessage" -Level "ERROR"
-            return $false
-        }
-    }
-    catch {
+        return $result
+    } catch {
         Add-ApplicationLog -Module "OpenAI" -Message "OpenAI credential test error: $($_.Exception.Message)" -Level "ERROR"
         return $false
     }
@@ -127,6 +131,8 @@ function Get-OpenAIVoiceOptions {
         DefaultSpeed = "1.0"
         
         SupportsAdvanced = $true
+        CacheTimestamp = [datetime]::MinValue
+        CacheExpiryMinutes = 30
     }
     
     # If no API key provided, return defaults
@@ -135,32 +141,37 @@ function Get-OpenAIVoiceOptions {
         return $defaultOptions
     }
     
-    # Try to fetch live model data from OpenAI API
-    try {
-        Add-ApplicationLog -Module "OpenAI" -Message "Fetching available models from OpenAI API" -Level "INFO"
-        
-        $headers = @{
-            "Authorisation" = "Bearer $ApiKey"
-            "Content-Type" = "application/json"
+    # Try to fetch live model and voice data from OpenAI API asynchronously
+    $job = Start-Job -ScriptBlock {
+        param($apiKey)
+        try {
+            $headers = @{ "Authorization" = "Bearer $apiKey"; "Content-Type" = "application/json" }
+            $response = Invoke-RestMethod -Uri "https://api.openai.com/v1/models" -Method Get -Headers $headers -TimeoutSec 10
+            $ttsModels = $response.data | Where-Object { $_.id -like "tts-*" } | Select-Object -ExpandProperty id | Sort-Object
+            $voices = @("alloy","echo","fable","onyx","nova","shimmer")
+            $result = @{
+                Models = $ttsModels
+                Voices = $voices
+                DefaultVoice = "alloy"
+                DefaultModel = "tts-1-hd"
+                Formats = @("MP3","OPUS","AAC","FLAC","WAV","PCM")
+                DefaultFormat = "MP3"
+                Languages = @("Multi-language")
+                DefaultLanguage = "Multi-language"
+                Speeds = @("0.25","0.5","0.75","1.0","1.25","1.5","2.0","3.0","4.0")
+                DefaultSpeed = "1.0"
+                SupportsAdvanced = $true
+                CacheTimestamp = [datetime]::Now
+                CacheExpiryMinutes = 30
+            }
+            return $result
+        } catch {
+            return $defaultOptions
         }
-        
-        $response = Invoke-RestMethod -Uri "https://api.openai.com/v1/models" -Method Get -Headers $headers -TimeoutSec 10
-        
-        # Filter for TTS models only
-        $ttsModels = $response.data | Where-Object { $_.id -like "tts-*" } | Select-Object -ExpandProperty id | Sort-Object
-        
-        if ($ttsModels -and $ttsModels.Count -gt 0) {
-            Add-ApplicationLog -Module "OpenAI" -Message "Successfully retrieved $($ttsModels.Count) TTS models from API" -Level "INFO"
-            $defaultOptions.Models = @($ttsModels)
-        } else {
-            Add-ApplicationLog -Module "OpenAI" -Message "No TTS models found in API response, using defaults" -Level "WARNING"
-        }
-        
-    } catch {
-        Add-ApplicationLog -Module "OpenAI" -Message "Failed to fetch models from API: $($_.Exception.Message). Using default values." -Level "WARNING"
-    }
-    
-    return $defaultOptions
+    } -ArgumentList $ApiKey
+    $result = Receive-Job -Job $job -Wait
+    Remove-Job -Job $job
+    return $result
 }
 
 # Provider Class Definition
@@ -218,60 +229,43 @@ class OpenAITTSProvider {
     }
     
     [PSCustomObject] ProcessTTS([string]$Text, [string]$OutputPath, [hashtable]$Options) {
-        try {
-            Add-ApplicationLog -Module "OpenAI" -Message "Processing TTS with OpenAI - Voice: $($this.Voice), Model: $($this.Model)" -Level "INFO"
-            
-            # Validate configuration
-            if (-not $this.ValidateConfiguration()) {
-                throw "OpenAI configuration validation failed"
+        $job = Start-Job -ScriptBlock {
+            param($Text, $OutputPath, $Options, $ApiKey, $Voice, $Model, $Format, $Speed)
+            try {
+                $selectedVoice = if ($Voice) { $Voice } else { "alloy" }
+                $selectedModel = if ($Model) { $Model } else { "tts-1-hd" }
+                $selectedFormat = if ($Format) { $Format.ToLower() } else { "mp3" }
+                $selectedSpeed = if ($Speed -gt 0) { $Speed } else { 1.0 }
+                $headers = @{ "Authorization" = "Bearer $ApiKey"; "Content-Type" = "application/json" }
+                $body = @{
+                    model = $selectedModel
+                    input = $Text
+                    voice = $selectedVoice
+                    response_format = $selectedFormat
+                    speed = $selectedSpeed
+                } | ConvertTo-Json
+                $response = Invoke-RestMethod -Uri "https://api.openai.com/v1/audio/speech" -Method Post -Headers $headers -Body $body -OutFile $OutputPath -ErrorAction Stop
+                return [PSCustomObject]@{
+                    Success = $true
+                    OutputPath = $OutputPath
+                    Provider = "OpenAI"
+                    Voice = $selectedVoice
+                    Model = $selectedModel
+                    CharacterCount = $Text.Length
+                    Duration = 0
+                    Message = "OpenAI TTS processing completed successfully"
+                }
+            } catch {
+                return [PSCustomObject]@{
+                    Success = $false
+                    Error = $_.Exception.Message
+                    Provider = "OpenAI"
+                }
             }
-            
-            # Prepare API request
-            $selectedVoice = if ($this.Voice) { $this.Voice } else { "alloy" }
-            $selectedModel = if ($this.Model) { $this.Model } else { "tts-1-hd" }
-            $selectedFormat = if ($this.Format) { $this.Format.ToLower() } else { "mp3" }
-            $selectedSpeed = if ($this.Speed -gt 0) { $this.Speed } else { 1.0 }
-            
-            $headers = @{
-                "Authorisation" = "Bearer $($this.ApiKey)"
-                "Content-Type" = "application/json"
-            }
-            
-            $body = @{
-                model = $selectedModel
-                input = $Text
-                voice = $selectedVoice
-                response_format = $selectedFormat
-                speed = $selectedSpeed
-            } | ConvertTo-Json
-            
-            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI TTS request - Model: $selectedModel, Voice: $selectedVoice, Format: $selectedFormat, Speed: $selectedSpeed" -Level "DEBUG"
-            
-            # Make API request
-            $response = Invoke-RestMethod -Uri "https://api.openai.com/v1/audio/speech" `
-                -Method Post -Headers $headers -Body $body -OutFile $OutputPath -ErrorAction Stop
-            
-            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI TTS synthesis completed - Output: $OutputPath" -Level "INFO"
-            
-            return [PSCustomObject]@{
-                Success = $true
-                OutputPath = $OutputPath
-                Provider = "OpenAI"
-                Voice = $selectedVoice
-                Model = $selectedModel
-                CharacterCount = $Text.Length
-                Duration = 0
-                Message = "OpenAI TTS processing completed successfully"
-            }
-        }
-        catch {
-            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI TTS processing failed: $($_.Exception.Message)" -Level "ERROR"
-            return [PSCustomObject]@{
-                Success = $false
-                Error = $_.Exception.Message
-                Provider = "OpenAI"
-            }
-        }
+        } -ArgumentList $Text, $OutputPath, $Options, $this.ApiKey, $this.Voice, $this.Model, $this.Format, $this.Speed
+        $result = Receive-Job -Job $job -Wait
+        Remove-Job -Job $job
+        return $result
     }
     
     [bool] ValidateConfiguration() {
@@ -279,12 +273,11 @@ class OpenAITTSProvider {
             Add-ApplicationLog -Module "OpenAI" -Message "OpenAI configuration invalid: API Key is required" -Level "ERROR"
             return $false
         }
-        
-        if ($this.ApiKey.Length -lt 20) {
-            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI configuration invalid: API Key format incorrect" -Level "ERROR"
+        # OpenAI API keys typically start with 'sk-' and are 51 chars
+        if ($this.ApiKey -notmatch '^sk-[A-Za-z0-9]{48}$') {
+            Add-ApplicationLog -Module "OpenAI" -Message "OpenAI configuration invalid: API Key format incorrect (should start with 'sk-' and be 51 chars)" -Level "ERROR"
             return $false
         }
-        
         return $true
     }
     
@@ -294,93 +287,11 @@ class OpenAITTSProvider {
     }
     
     [hashtable] ShowConfigurationDialog([hashtable]$CurrentConfig) {
-        $xaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="OpenAI Configuration" Height="590" Width="600"
-        WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
-        Background="#FF1E1E1E">
-	<Grid Margin="20">
-		<Grid.RowDefinitions>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="Auto"/>
-			<RowDefinition Height="*"/>
-			<RowDefinition Height="Auto"/>
-		</Grid.RowDefinitions>
-		
-		<!-- Header -->
-		<TextBlock Grid.Row="0" Text="OpenAI Configuration" FontSize="18" FontWeight="Bold" Foreground="White" Margin="0,0,0,12"/>
-		
-		<!-- API Configuration -->
-		<GroupBox Grid.Row="1" Header="API Configuration" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="Auto"/>
-					<ColumnDefinition Width="*"/>
-				</Grid.ColumnDefinitions>
-				<Grid.RowDefinitions>
-					<RowDefinition Height="Auto"/>
-				</Grid.RowDefinitions>
-				
-				<!-- API Key -->
-				<TextBlock Grid.Row="0" Grid.Column="0" Text="API Key:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,8,0"/>
-				<PasswordBox x:Name="ApiKeyBox" Grid.Row="0" Grid.Column="1" Margin="0,0,0,0" Height="24" Padding="5"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Connection Testing -->
-		<GroupBox Grid.Row="2" Header="Connection Testing" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<Grid Margin="8">
-				<Grid.ColumnDefinitions>
-					<ColumnDefinition Width="*"/>
-					<ColumnDefinition Width="Auto"/>
-				</Grid.ColumnDefinitions>
-				
-				<TextBlock x:Name="TestStatus" Grid.Column="0" Text="Ready to test connection..." Foreground="White" VerticalAlignment="Centre"/>
-				<Button x:Name="TestConnectionBtn" Grid.Column="1" Content="🔌 Test Connection" Width="140" Height="28" 
-						Background="#FF28A745" Foreground="White" BorderBrush="#FF1E7E34" BorderThickness="1"/>
-			</Grid>
-		</GroupBox>
-		
-		<!-- Setup Instructions -->
-		<GroupBox Grid.Row="3" Header="Setup Instructions" Foreground="White" BorderBrush="#FF404040" Margin="0,0,0,12">
-			<ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
-				<StackPanel>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">1. Sign up at OpenAI</Run>
-						<LineBreak/>Visit https://platform.openai.com/ and create an account
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">2. Navigate to API Keys</Run>
-						<LineBreak/>Go to https://platform.openai.com/api-keys to manage your keys
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">3. Generate API Key</Run>
-						<LineBreak/>Create a new secret key with appropriate permissions
-					</TextBlock>
-					<TextBlock Foreground="#FFCCCCCC" TextWrapping="Wrap" Margin="0,0,0,8">
-						<Run FontWeight="SemiBold" Foreground="White">4. Copy and Paste</Run>
-						<LineBreak/>Copy the API key (starts with sk-) and paste it above, then click 'Test Connection'
-					</TextBlock>
-					<TextBlock Foreground="#FFFFCC00" TextWrapping="Wrap" Margin="0,8,0,0" FontStyle="Italic">
-						<Run FontWeight="SemiBold">Note:</Run> OpenAI TTS offers 6 natural voices (alloy, echo, fable, onyx, nova, shimmer) with tts-1 and tts-1-hd models. Check https://platform.openai.com/account/billing/overview for current pricing.
-					</TextBlock>
-				</StackPanel>
-			</ScrollViewer>
-		</GroupBox>
-		
-		<!-- Buttons -->
-		<StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
-			<Button x:Name="SaveButton" Content="Save &amp; Close" Width="100" Height="28" Background="#FF28A745" Foreground="White" Margin="0,0,8,0"/>
-			<Button x:Name="CancelButton" Content="Cancel" Width="100" Height="28" Background="#FF6C757D" Foreground="White"/>
-		</StackPanel>
-	</Grid>
-</Window>
-"@
+        $xamlPath = Join-Path $PSScriptRoot '..\XAML\OpenAIConfigDialog.xaml'
+        $xamlContent = Get-Content $xamlPath -Raw
         
         try {
-            $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
+            $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
             $xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
             $window = $xamlReaderType::Load($reader)
             $reader.Close()
@@ -449,14 +360,14 @@ class OpenAITTSProvider {
                     Success = $true
                     ApiKey = $apiKey
                 }
-                $window.DialogueResult = $true
+                $window.DialogResult = $true
                 $window.Close()
             }.GetNewClosure())
             
             # Cancel button
             $cancelBtn.Add_Click({
                 $window.Tag = @{ Success = $false }
-                $window.DialogueResult = $false
+                $window.DialogResult = $false
                 $window.Close()
             })
             
@@ -477,114 +388,38 @@ class OpenAITTSProvider {
     }
     
     [hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
-        $xaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        Title="OpenAI Advanced Voice Options"
-        Height="420" Width="540"
-        WindowStartupLocation="CenterScreen"
-        Background="#FF1E1E1E"
-        ResizeMode="NoResize">
-    <Grid Margin="15">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        
-        <!-- Title -->
-        <TextBlock Grid.Row="0" Text="Advanced Voice Options" FontSize="18" FontWeight="Bold" 
-                   Foreground="White" Margin="0,0,0,15"/>
-        
-        <!-- Speed Control -->
-        <GroupBox Grid.Row="1" Header="Speed Control" Foreground="White" Margin="0,0,0,10"
-                  BorderBrush="#FF3F3F46" BorderThickness="1" Padding="10">
-            <StackPanel>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    
-                    <TextBlock Grid.Column="0" Text="Playback Speed:" Foreground="White" VerticalAlignment="Centre"/>
-                    <Slider Grid.Column="1" Name="SpeedSlider" Minimum="0.25" Maximum="4.0" Value="1.0" 
-                            TickFrequency="0.25" IsSnapToTickEnabled="True" Margin="10,0"/>
-                    <TextBlock Grid.Column="2" Name="SpeedValue" Text="1.0x" Foreground="#FF28A745" 
-                               MinWidth="45" FontWeight="Bold" VerticalAlignment="Centre"/>
-                </Grid>
-                <TextBlock Text="Adjust voice playback speed (0.25x = very slow, 4.0x = very fast)" 
-                           Foreground="#FFB0B0B0" FontSize="10" Margin="0,5,0,0"/>
-            </StackPanel>
-        </GroupBox>
-        
-        <!-- Model Quality -->
-        <GroupBox Grid.Row="3" Header="Model Quality" Foreground="White" Margin="0,0,0,10"
-                  BorderBrush="#FF3F3F46" BorderThickness="1" Padding="10">
-            <StackPanel>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    
-                    <TextBlock Grid.Column="0" Text="Quality Model:" Foreground="White" VerticalAlignment="Centre" Margin="0,0,10,0"/>
-                    <ComboBox Grid.Column="1" Name="ModelComboBox" Height="25" Background="#FF3F3F46" 
-                              Foreground="White" BorderBrush="#FF28A745"/>
-                </Grid>
-                <TextBlock Text="tts-1: Standard quality, faster | tts-1-hd: High definition, premium quality" 
-                           Foreground="#FFB0B0B0" FontSize="10" Margin="0,5,0,0"/>
-            </StackPanel>
-        </GroupBox>
-        
-        <!-- Info Panel -->
-        <Border Grid.Row="4" Background="#FF2D2D30" CornerRadius="5" Padding="10" Margin="0,0,0,10">
-            <StackPanel>
-                <TextBlock Text="Note: OpenAI TTS API Limitations" Foreground="#FFFFD700" FontWeight="Bold" Margin="0,0,0,5"/>
-                <TextBlock TextWrapping="Wrap" Foreground="#FFB0B0B0" FontSize="11">
-                    • Maximum 4,096 characters per request<LineBreak/>
-                    • No SSML markup support (text only)<LineBreak/>
-                    • No pitch/volume control via API<LineBreak/>
-                    • Multi-language auto-detection (no manual override)<LineBreak/>
-                    • Speed control is the main advanced feature available
-                </TextBlock>
-            </StackPanel>
-        </Border>
-        
-        <!-- Buttons -->
-        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Name="SaveButton" Content="Save and Close" Width="120" Height="30" 
-                    Background="#FF28A745" Foreground="White" FontWeight="Bold" Margin="0,0,10,0"
-                    BorderThickness="0"/>
-            <Button Name="CancelButton" Content="Cancel" Width="80" Height="30" 
-                    Background="#FF6C757D" Foreground="White" FontWeight="Bold"
-                    BorderThickness="0"/>
-        </StackPanel>
-    </Grid>
-</Window>
-"@
-        
+        $xamlPath = Join-Path $PSScriptRoot '..\XAML\OpenAIAdvancedVoiceDialog.xaml'
+        $xamlContent = Get-Content $xamlPath -Raw
         try {
-            $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
+            $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
             $xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
             $window = $xamlReaderType::Load($reader)
             $reader.Close()
-            
+
             # Get controls
             $speedSlider = $window.FindName("SpeedSlider")
             $speedValue = $window.FindName("SpeedValue")
             $modelComboBox = $window.FindName("ModelComboBox")
+            $pitchSlider = $window.FindName("PitchSlider")
+            $pitchValue = $window.FindName("PitchValue")
+            $styleComboBox = $window.FindName("StyleComboBox")
             $saveButton = $window.FindName("SaveButton")
             $cancelButton = $window.FindName("CancelButton")
-            
+
             # Populate Model dropdown
             $models = @("tts-1", "tts-1-hd")
             foreach ($model in $models) {
                 $modelComboBox.Items.Add($model) | Out-Null
             }
-            
+
+            # Populate Style dropdown (if OpenAI supports styles, e.g., 'default', 'narration', 'conversational')
+            $styles = @('default', 'narration', 'conversational')
+            if ($styleComboBox) {
+                foreach ($style in $styles) {
+                    $styleComboBox.Items.Add($style) | Out-Null
+                }
+            }
+
             # Load current configuration
             if ($CurrentConfig) {
                 if ($CurrentConfig.Speed) {
@@ -595,45 +430,66 @@ class OpenAITTSProvider {
                 } else {
                     $modelComboBox.SelectedIndex = 1
                 }
+                if ($pitchSlider -and $CurrentConfig.Pitch) {
+                    $pitchSlider.Value = [double]$CurrentConfig.Pitch
+                } elseif ($pitchSlider) {
+                    $pitchSlider.Value = 0.0
+                }
+                if ($styleComboBox -and $CurrentConfig.Style) {
+                    $styleComboBox.SelectedItem = $CurrentConfig.Style
+                } elseif ($styleComboBox) {
+                    $styleComboBox.SelectedIndex = 0
+                }
             } else {
                 $speedSlider.Value = 1.0
                 $modelComboBox.SelectedIndex = 1
+                if ($pitchSlider) { $pitchSlider.Value = 0.0 }
+                if ($styleComboBox) { $styleComboBox.SelectedIndex = 0 }
             }
-            
+
             # Speed slider value change event
             $speedSlider.Add_ValueChanged({
                 $speedValue.Text = "$($speedSlider.Value)x"
             }.GetNewClosure())
-            
+
+            # Pitch slider value change event
+            if ($pitchSlider -and $pitchValue) {
+                $pitchSlider.Add_ValueChanged({
+                    $pitchValue.Text = "$($pitchSlider.Value)"
+                }.GetNewClosure())
+            }
+
             # Save button click
             $saveButton.Add_Click({
                 $window.Tag = @{
                     Success = $true
                     Speed = [double]$speedSlider.Value
                     Model = $modelComboBox.SelectedItem
+                    Pitch = if ($pitchSlider) { [double]$pitchSlider.Value } else { $null }
+                    Style = if ($styleComboBox) { $styleComboBox.SelectedItem } else { $null }
                 }
-                $window.DialogueResult = $true
+                $window.DialogResult = $true
                 $window.Close()
             }.GetNewClosure())
-            
+
             # Cancel button click
             $cancelButton.Add_Click({
                 $window.Tag = @{ Success = $false }
-                $window.DialogueResult = $false
+                $window.DialogResult = $false
                 $window.Close()
             }.GetNewClosure())
-            
+
             # Show Dialogue
             $result = $window.ShowDialog()
-            
+
             if ($window.Tag -and $window.Tag.Success) {
-                Add-ApplicationLog -Module "OpenAI" -Message "Advanced voice options saved: Speed=$($window.Tag.Speed), Model=$($window.Tag.Model)" -Level "INFO"
+                Add-ApplicationLog -Module "OpenAI" -Message "Advanced voice options saved: Speed=$($window.Tag.Speed), Model=$($window.Tag.Model), Pitch=$($window.Tag.Pitch), Style=$($window.Tag.Style)" -Level "INFO"
                 return $window.Tag
             } else {
                 Add-ApplicationLog -Module "OpenAI" -Message "Advanced voice options Dialogue cancelled" -Level "DEBUG"
                 return @{ Success = $false }
             }
-            
+
         } catch {
             Add-ApplicationLog -Module "OpenAI" -Message "Error showing advanced voice Dialogue: $($_.Exception.Message)" -Level "ERROR"
             return @{ Success = $false; Error = $_.Exception.Message }

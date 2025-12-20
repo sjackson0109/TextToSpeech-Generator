@@ -12,7 +12,7 @@ An **enterprise-grade modular application** for converting text to speech using 
 
 ## **Attribution & licence**
 
-This project is derived from and inspired by **[Luca Vitali's AzureTTSVoiceGeneratorGUI](https://github.com/LucaVitali/AzureTTSVoiceGeneratorGUI)** original works.
+This project is inspired by **Luca Vitali's** original works [AzureTTSVoiceGeneratorGUI](https://github.com/LucaVitali/AzureTTSVoiceGeneratorGUI).
 
 - **Original Work**: Luca Vitali (2019, MIT licence)
 - **Enhanced Version**: Simon Jackson (2024-2025, MIT licence) 
@@ -291,7 +291,7 @@ Configuration is stored in `config.json` with provider-specific settings organis
 **Authentication Errors**:
 - Verify API key is correct and active
 - Check datacenter region matches your subscription  
-- See provider-specific setup: [AWS Polly](docs/providers/AWS Polly.md) | [ElevenLabs](docs/providers/ElevenLabs.md) | [Google Cloud](docs/providers/Google Cloud.md) | [Microsoft Azure](docs/providers/Microsoft Azure.md) | [Murf AI](docs/providers/Murf AI.md) | [Twilio](docs/providers/Twilio.md)
+- See provider-specific setup: [AWS Polly](docs/providers/AWSPolly.md) | [ElevenLabs](docs/providers/ElevenLabs.md) | [Google Cloud](docs/providers/GoogleCloud.md) | [Microsoft Azure](docs/providers/Microsoft Azure.md) | [Murf AI](docs/providers/MurfAI.md) | [Twilio](docs/providers/Twilio.md)
 
 **File Processing Errors**:
 - Validate CSV format - see [CSV Format Guide](docs/CSV-FORMAT.md)
