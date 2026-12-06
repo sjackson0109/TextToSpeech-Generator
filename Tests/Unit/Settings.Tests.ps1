@@ -1,3 +1,8 @@
+BeforeDiscovery {
+    # -Skip is evaluated during discovery, before BeforeAll runs
+    $script:IsWindowsHost = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+}
+
 BeforeAll {
     $script:RepoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
     Import-Module (Join-Path $script:RepoRoot 'Modules/Settings.psm1') -Force
@@ -91,6 +96,14 @@ Describe 'Read-TTSSettings' {
         $settings.Providers.GoogleCloud.Voice | Should -Be 'en-GB-Wavenet-A'
         $settings.Providers.AWSPolly.SecretKey | Should -Be ''
         $settings.Providers.AWSPolly.AccessKey | Should -Be 'AKIA'
+    }
+
+    It 'registers loaded secrets with the logger so they are masked' {
+        Import-Module (Join-Path $script:RepoRoot 'Modules/Logging.psm1') -Force -Global
+        $path = Join-Path $TestDrive 'mask.json'
+        @{ Provider = 'OpenAI'; ProviderConfigurations = @{ OpenAI = @{ ApiKey = 'loaded-secret-98765' } } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $path
+        $null = Read-TTSSettings -Path $path
+        Protect-LogText 'value loaded-secret-98765 here' | Should -Be 'value *** here'
     }
 
     It 'reads nested values in the current layout as hashtables' {
