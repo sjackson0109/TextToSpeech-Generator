@@ -75,14 +75,15 @@ Describe 'Secret redaction' {
         New-LoggingSystem -LogPath $script:LogPath -Level 'DEBUG' -NoConsole
     }
 
+    # Obviously fake, low-entropy values so secret scanners do not mistake them for credentials
     It 'masks <Name>' -ForEach @(
-        @{ Name = 'a JSON api key'; Text = '{"ApiKey": "sk-abcdef1234567890"}'; Secret = 'sk-abcdef1234567890' }
-        @{ Name = 'a key=value pair'; Text = 'SecretAccessKey=wJalrXUtnFEMIabc123'; Secret = 'wJalrXUtnFEMIabc123' }
-        @{ Name = 'a URL key'; Text = 'GET https://texttospeech.googleapis.com/v1/voices?key=AIzaSyA1234567890'; Secret = 'AIzaSyA1234567890' }
-        @{ Name = 'a bearer token'; Text = 'Authorization: Bearer KEY0123456789abcdef'; Secret = 'KEY0123456789abcdef' }
-        @{ Name = 'an Azure header'; Text = 'Ocp-Apim-Subscription-Key: 0123456789abcdef0123'; Secret = '0123456789abcdef0123' }
-        @{ Name = 'an ElevenLabs header'; Text = 'xi-api-key=el_0123456789abcdef'; Secret = 'el_0123456789abcdef' }
-        @{ Name = 'an AWS signature'; Text = 'Credential=AKIA/20250101, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31'; Secret = '5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31' }
+        @{ Name = 'a JSON api key'; Text = '{"ApiKey": "sk-test-fake-fake-fake"}'; Secret = 'sk-test-fake-fake-fake' }
+        @{ Name = 'a key=value pair'; Text = 'SecretAccessKey=fake-secret-value'; Secret = 'fake-secret-value' }
+        @{ Name = 'a URL key'; Text = 'GET https://texttospeech.googleapis.com/v1/voices?key=fake-google-key'; Secret = 'fake-google-key' }
+        @{ Name = 'a bearer token'; Text = 'Authorization: Bearer fake-bearer-token'; Secret = 'fake-bearer-token' }
+        @{ Name = 'an Azure header'; Text = 'Ocp-Apim-Subscription-Key: fake-azure-key'; Secret = 'fake-azure-key' }
+        @{ Name = 'an ElevenLabs header'; Text = 'xi-api-key=fake-elevenlabs-key'; Secret = 'fake-elevenlabs-key' }
+        @{ Name = 'an AWS signature'; Text = ('Credential=AKIA/20250101, Signature=' + ('ab' * 32)); Secret = ('ab' * 32) }
     ) {
         $masked = Protect-LogText $Text
         $masked | Should -Not -Match ([regex]::Escape($Secret))
