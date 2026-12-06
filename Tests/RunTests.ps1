@@ -1,175 +1,48 @@
-﻿# Test Runner for TextToSpeech Generator v3.2
-# Executes all test suites and generates comprehensive reports
+﻿# Test runner for TextToSpeech Generator (Pester 5)
+# Usage: .\Tests\RunTests.ps1 [-TestSuites Unit,Integration] [-GenerateReport] [-CI]
 
+[CmdletBinding()]
 param(
-    [string[]]$TestSuites = @("Unit", "Integration", "Performance"),
-    [string]$OutputPath = "TestResults",
+    [string[]]$TestSuites = @('Unit'),
+    [string]$OutputPath = (Join-Path $PSScriptRoot 'TestResults'),
     [switch]$GenerateReport,
-    [switch]$FailFast
+    [switch]$CI
 )
 
-# Ensure Pester is available
-if (-not (Get-Module -Name Pester -ListAvailable)) {
-    Write-Host "Installing Pester testing framework..." -ForegroundColor Yellow
-    Install-Module -Name Pester -Force -SkipPublisherCheck
+$ErrorActionPreference = 'Stop'
+
+$pester = Get-Module -Name Pester -ListAvailable | Sort-Object Version -Descending | Select-Object -First 1
+if (-not $pester -or $pester.Version -lt [version]'5.5.0') {
+    Write-Host 'Pester 5.5 or later is required. Install it with:' -ForegroundColor Yellow
+    Write-Host '  Install-Module Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck' -ForegroundColor Yellow
+    exit 2
+}
+Import-Module Pester -MinimumVersion 5.5.0 -Force
+
+$paths = foreach ($suite in $TestSuites) {
+    $suitePath = Join-Path $PSScriptRoot $suite
+    if (Test-Path $suitePath) { $suitePath } else { Write-Warning "Test suite folder not found: $suitePath" }
+}
+if (-not $paths) {
+    Write-Host 'No test suites to run.' -ForegroundColor Red
+    exit 2
 }
 
-Import-Module Pester -Force
-
-# Initialise test environment
-$TestRoot = $PSScriptRoot
-$ModuleRoot = Split-Path $TestRoot -Parent
-$OutputDirectory = Join-Path $TestRoot $OutputPath
-
-# Create output directory
-if (-not (Test-Path $OutputDirectory)) {
-    New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+$config = New-PesterConfiguration
+$config.Run.Path = @($paths)
+$config.Run.PassThru = $true
+$config.Output.Verbosity = if ($CI) { 'Detailed' } else { 'Normal' }
+if ($GenerateReport -or $CI) {
+    if (-not (Test-Path $OutputPath)) { New-Item -ItemType Directory -Path $OutputPath -Force | Out-Null }
+    $config.TestResult.Enabled = $true
+    $config.TestResult.OutputFormat = 'NUnitXml'
+    $config.TestResult.OutputPath = Join-Path $OutputPath ("TestResults-PS{0}.xml" -f $PSVersionTable.PSVersion.Major)
 }
 
-Write-Host "=== TextToSpeech Generator v3.2 Test Suite ===" -ForegroundColor Cyan
-Write-Host "Test Root: $TestRoot" -ForegroundColor Gray
-Write-Host "Module Root: $ModuleRoot" -ForegroundColor Gray
-Write-Host "Output Directory: $OutputDirectory" -ForegroundColor Gray
-Write-Host ""
+$result = Invoke-Pester -Configuration $config
 
-$totalResults = @{
-    TestSuites = @()
-    TotalTests = 0
-    PassedTests = 0
-    FailedTests = 0
-    SkippedTests = 0
-    Duration = [TimeSpan]::Zero
-    OverallResult = "Unknown"
-}
+Write-Host ''
+Write-Host ("Passed: {0}  Failed: {1}  Skipped: {2}  Duration: {3:N1}s" -f $result.PassedCount, $result.FailedCount, $result.SkippedCount, $result.Duration.TotalSeconds)
 
-$overallStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-
-foreach ($suite in $TestSuites) {
-    Write-Host "Running $suite Tests..." -ForegroundColor Yellow
-    
-    $suiteStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $suitePath = Join-Path $TestRoot $suite
-    
-    if (-not (Test-Path $suitePath)) {
-        Write-Host "Test suite path not found: $suitePath" -ForegroundColor Red
-        continue
-    }
-    
-    # Configure Pester parameters
-    $pesterParams = @{
-        Path = $suitePath
-        PassThru = $true
-        Show = "All"
-    }
-    
-    if ($GenerateReport) {
-        $reportPath = Join-Path $OutputDirectory "$suite-TestResults.xml"
-        $pesterParams.OutputFile = $reportPath
-        $pesterParams.OutputFormat = "NUnitXml"
-    }
-    
-    try {
-        $result = Invoke-Pester @pesterParams
-        $suiteStopwatch.Stop()
-        
-        $suiteResult = @{
-            Name = $suite
-            TotalCount = $result.TotalCount
-            PassedCount = $result.PassedCount
-            FailedCount = $result.FailedCount
-            SkippedCount = $result.SkippedCount
-            Duration = $suiteStopwatch.Elapsed
-            Result = if ($result.FailedCount -eq 0) { "Passed" } else { "Failed" }
-            Details = $result
-        }
-        
-        $totalResults.TestSuites += $suiteResult
-        $totalResults.TotalTests += $result.TotalCount
-        $totalResults.PassedTests += $result.PassedCount
-        $totalResults.FailedTests += $result.FailedCount
-        $totalResults.SkippedTests += $result.SkippedCount
-        
-        # Display suite results
-        $colour = if ($suiteResult.Result -eq "Passed") { "Green" } else { "Red" }
-        Write-Host "$suite Tests: " -NoNewline
-        Write-Host $suiteResult.Result -ForegroundColor $colour
-        Write-Host "  Total: $($result.TotalCount), Passed: $($result.PassedCount), Failed: $($result.FailedCount), Skipped: $($result.SkippedCount)"
-        Write-Host "  Duration: $($suiteStopwatch.Elapsed.TotalSeconds.ToString('F2'))s"
-        
-        if ($result.FailedCount -gt 0) {
-            Write-Host "  Failed Tests:" -ForegroundColor Red
-            foreach ($test in $result.Tests | Where-Object { $_.Result -eq "Failed" }) {
-                Write-Host "    - $($test.Name): $($test.ErrorRecord.Exception.Message)" -ForegroundColor Red
-            }
-        }
-        
-        Write-Host ""
-        
-        # Fail fast if requested and there are failures
-        if ($FailFast -and $result.FailedCount -gt 0) {
-            Write-Host "Stopping execution due to test failures (FailFast enabled)" -ForegroundColor Red
-            break
-        }
-    }
-    catch {
-        Write-Host "Error running $suite tests: $($_.Exception.Message)" -ForegroundColor Red
-        $suiteStopwatch.Stop()
-        
-        $suiteResult = @{
-            Name = $suite
-            TotalCount = 0
-            PassedCount = 0
-            FailedCount = 1
-            SkippedCount = 0
-            Duration = $suiteStopwatch.Elapsed
-            Result = "Error"
-            Error = $_.Exception.Message
-        }
-        
-        $totalResults.TestSuites += $suiteResult
-        $totalResults.FailedTests += 1
-    }
-}
-
-$overallStopwatch.Stop()
-$totalResults.Duration = $overallStopwatch.Elapsed
-$totalResults.OverallResult = if ($totalResults.FailedTests -eq 0) { "Passed" } else { "Failed" }
-
-# Display overall results
-Write-Host "=== Overall Test Results ===" -ForegroundColor Cyan
-$resultColor = if ($totalResults.OverallResult -eq "Passed") { "Green" } else { "Red" }
-Write-Host "Status: " -NoNewline
-Write-Host $totalResults.OverallResult -ForegroundColor $resultColor
-Write-Host "Total Tests: $($totalResults.TotalTests)"
-Write-Host "Passed: $($totalResults.PassedTests)" -ForegroundColor Green
-Write-Host "Failed: $($totalResults.FailedTests)" -ForegroundColor Red
-Write-Host "Skipped: $($totalResults.SkippedTests)" -ForegroundColor Yellow
-Write-Host "Total Duration: $($totalResults.Duration.TotalSeconds.ToString('F2'))s"
-Write-Host ""
-
-# Generate summary report if requested
-if ($GenerateReport) {
-    $summaryPath = Join-Path $OutputDirectory "TestSummary.json"
-    $totalResults | ConvertTo-Json -Depth 10 | Set-Content -Path $summaryPath -Encoding UTF8
-    
-    Write-Host "Test reports generated:" -ForegroundColor Green
-    Write-Host "  Summary: $summaryPath"
-    foreach ($suite in $totalResults.TestSuites) {
-        if ($suite.Name -ne "Error") {
-            $reportPath = Join-Path $OutputDirectory "$($suite.Name)-TestResults.xml"
-            if (Test-Path $reportPath) {
-                Write-Host "  $($suite.Name): $reportPath"
-            }
-        }
-    }
-    Write-Host ""
-}
-
-# Set exit code based on results
-if ($totalResults.OverallResult -eq "Failed") {
-    Write-Host "Some tests failed. Check the output above for details." -ForegroundColor Red
-    exit 1
-} else {
-    Write-Host "All tests passed successfully!" -ForegroundColor Green
-    exit 0
-}
+if ($result.FailedCount -gt 0 -or $result.FailedContainersCount -gt 0) { exit 1 }
+exit 0

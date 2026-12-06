@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.shell == 'powershell' && 'Windows PowerShell 5.1' || 'PowerShell 7' }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Pester
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-Module Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          Get-Module Pester -ListAvailable | Select-Object Name, Version | Format-Table
+
+      - name: Run tests
+        run: ./Tests/RunTests.ps1 -TestSuites Unit -CI
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.shell }}
+          path: Tests/TestResults/
+
+  analyze:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PSScriptAnalyzer
+        shell: pwsh
+        run: Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+
+      - name: Analyse
+        shell: pwsh
+        # Report-only until the existing Error-severity findings are fixed; then this becomes blocking.
+        continue-on-error: true
+        run: |
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          $results | Group-Object RuleName | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize
+          $errors = @($results | Where-Object Severity -eq 'Error')
+          $errors | Format-Table ScriptName, Line, RuleName, Message -AutoSize -Wrap
+          if ($errors.Count -gt 0) { throw "$($errors.Count) Error-severity findings" }

@@ -30,11 +30,11 @@ function New-LoggingSystem {
     
     # Create log directory if it doesn't exist
     $logDir = Split-Path $LogPath -Parent
-    if (-not (Test-Path $logDir)) {
+    if ($logDir -and -not (Test-Path $logDir)) {
         New-Item -ItemType Directory -Path $logDir -Force | Out-Null
     }
     
-    Add-ApplicationLog -Module "Logging" -Message "Logging system initialised - Path: " + $LogPath -Level "Info"
+    Add-ApplicationLog -Module "Logging" -Message "Logging system initialised - Path: $LogPath" -Level "INFO"
 }
 
 function Add-ApplicationLog {
@@ -78,15 +78,11 @@ function Add-ApplicationLog {
     $processId = $PID
     $threadId = [Threading.Thread]::CurrentThread.ManagedThreadId
 
-    # Determine module or filename for traceability
-    $invocation = $MyInvocation
-    $moduleName = $null
-    if ($invocation.MyCommand.Module) {
-        $moduleName = $invocation.MyCommand.Module.Name
-    } elseif ($invocation.ScriptName) {
-        $moduleName = [System.IO.Path]::GetFileName($invocation.ScriptName)
-    } else {
-        $moduleName = "UnknownModule"
+    # The caller names its module via -Module; fall back to the calling script's file name
+    $moduleName = $Module
+    if ([string]::IsNullOrWhiteSpace($moduleName) -or $moduleName -eq "General") {
+        $callerScript = (Get-PSCallStack | Select-Object -Skip 1 -First 1).ScriptName
+        $moduleName = if ($callerScript) { [System.IO.Path]::GetFileNameWithoutExtension($callerScript) } else { "General" }
     }
 
     # Recursively convert nested hashtables/arrays in $Properties to strings

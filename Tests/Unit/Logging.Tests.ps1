@@ -1,167 +1,70 @@
-# Unit Tests for Logging Module
-# Tests logging functionality, performance, and reliability
+BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '..\..\Modules\Logging.psm1') -Force
 
-Describe "Logging Module Tests" {
-    BeforeAll {
-        # Import required modules
-        Import-Module "$PSScriptRoot\..\..\Modules\Logging.psm1" -Force
-        
-        # Create test log path
-        $script:TestLogPath = "$PSScriptRoot\test-logging.log"
-        
-        # Initialise logging system
-    Initialise-LoggingSystem -LogPath $script:TestLogPath -Level "DEBUG"
+    function Get-LogEntries {
+        param([string]$Path)
+        if (-not (Test-Path $Path)) { return @() }
+        Get-Content -Path $Path | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }
     }
-    
-    AfterAll {
-        # Cleanup test files
-        if (Test-Path $script:TestLogPath) {
-            Remove-Item $script:TestLogPath -Force
-        }
+}
+
+Describe 'Logging' {
+    BeforeEach {
+        $script:LogPath = Join-Path $TestDrive ("app-{0}.log" -f [guid]::NewGuid())
+        New-LoggingSystem -LogPath $script:LogPath -Level 'DEBUG' -MaxSizeMB 10 -MaxFiles 3 6>$null
     }
-    
-    Context "Basic Logging Functions" {
-        It "Should write INFO level messages" {
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Test INFO message" -Level "INFO" -Category "Testing"
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "Test INFO message"
-            $logContent | Should -Match "INFO"
-        }
-        
-        It "Should write DEBUG level messages" {
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Test DEBUG message" -Level "DEBUG" -Category "Testing"
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "Test DEBUG message"
-            $logContent | Should -Match "DEBUG"
-        }
-        
-        It "Should write ERROR level messages" {
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Test ERROR message" -Level "ERROR" -Category "Testing"
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "Test ERROR message"
-            $logContent | Should -Match "ERROR"
-        }
-        
-        It "Should respect log level filtering" {
-            # Set log level to WARNING
-            $script:LogLevel = "WARNING"
-            
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Should not appear" -Level "DEBUG" -Category "Testing"
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Should appear" -Level "WARNING" -Category "Testing"
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "Should appear"
-            # Note: DEBUG message might appear from previous tests, so we don't test for its absence
-        }
+
+    It 'New-LoggingSystem initialises without throwing and records its own start' {
+        { New-LoggingSystem -LogPath $script:LogPath -Level 'INFO' 6>$null } | Should -Not -Throw
+        (Get-LogEntries $script:LogPath).Message | Should -Contain "Logging system initialised - Path: $($script:LogPath)"
     }
-    
-    Context "Log Message Structure" {
-        It "Should include timestamp in log entries" {
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Timestamp test" -Level "INFO" -Category "Testing"
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"
-        }
-        
-        It "Should include category in log entries" {
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Category test" -Level "INFO" -Category "SpecialCategory"
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "SpecialCategory"
-        }
-        
-        It "Should handle properties in log entries" {
-            $properties = @{
-                UserId = 12345
-                Action = "TestAction"
-                Duration = "150ms"
-            }
-            
-            Write-ApplicationLog -Module "Logging.Tests" -Message "Properties test" -Level "INFO" -Category "Testing" -Properties $properties
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "Properties test"
-        }
+
+    It 'creates the log directory when it does not exist' {
+        $nested = Join-Path $TestDrive 'nested\deeper\app.log'
+        New-LoggingSystem -LogPath $nested -Level 'INFO' 6>$null
+        Test-Path $nested | Should -BeTrue
     }
-    
-    Context "Log Performance" {
-        It "Should write logs efficiently" {
-            $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-            
-            for ($i = 0; $i -lt 100; $i++) {
-                Write-ApplicationLog -Module "Logging.Tests" -Message "Performance test message $i" -Level "INFO" -Category "Performance"
-            }
-            
-            $stopwatch.Stop()
-            $stopwatch.ElapsedMilliseconds | Should -BeLessThan 1000  # 100 messages in under 1 second
-        }
-        
-        It "Should handle large log messages" {
-            $largeMessage = "X" * 10000  # 10KB message
-            
-            { Write-ApplicationLog -Module "Logging.Tests" -Message $largeMessage -Level "INFO" -Category "Testing" } | Should -Not -Throw
-            
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "XXXXXXXXXX"  # Should contain our large message
-        }
+
+    It 'writes one JSON entry per call with level, message and module' {
+        Add-ApplicationLog -Module 'UnitTest' -Message 'hello world' -Level 'INFO' 6>$null
+        $entry = Get-LogEntries $script:LogPath | Where-Object Message -eq 'hello world'
+        $entry | Should -Not -BeNullOrEmpty
+        $entry.Level | Should -Be 'INFO'
+        $entry.category | Should -Be 'UnitTest'
+        $entry.Timestamp | Should -Match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$'
     }
-    
-    Context "Log Rotation" {
-        It "Should handle log rotation when size limit reached" {
-            # Set a very small max log size for testing
-            $script:MaxLogSize = 1KB
-            
-            # Write enough to trigger rotation
-            for ($i = 0; $i -lt 50; $i++) {
-                Write-ApplicationLog -Module "Logging.Tests" -Message "Rotation test message $i with extra content to increase size" -Level "INFO" -Category "Rotation"
-            }
-            
-            # Should not throw errors even if rotation occurs
-            { Write-ApplicationLog -Module "Logging.Tests" -Message "After rotation" -Level "INFO" -Category "Rotation" } | Should -Not -Throw
-        }
+
+    It 'filters out entries below the configured level' {
+        New-LoggingSystem -LogPath $script:LogPath -Level 'WARNING' 6>$null
+        Add-ApplicationLog -Module 'UnitTest' -Message 'too detailed' -Level 'DEBUG' 6>$null
+        Add-ApplicationLog -Module 'UnitTest' -Message 'important' -Level 'ERROR' 6>$null
+        $messages = (Get-LogEntries $script:LogPath).Message
+        $messages | Should -Contain 'important'
+        $messages | Should -Not -Contain 'too detailed'
     }
-    
-    Context "Error Handling" {
-        It "Should handle invalid log levels gracefully" {
-            # This should either use a default level or handle the error gracefully
-            { Write-ApplicationLog -Module "Logging.Tests" -Message "Invalid level test" -Level "INVALID" -Category "Testing" } | Should -Not -Throw
-        }
-        
-        It "Should handle null or empty messages" {
-            { Write-ApplicationLog -Module "Logging.Tests" -Message "" -Level "INFO" -Category "Testing" } | Should -Not -Throw
-            { Write-ApplicationLog -Module "Logging.Tests" -Message $null -Level "INFO" -Category "Testing" } | Should -Not -Throw
-        }
-        
-        It "Should continue working after file access errors" {
-            # This test assumes the logging system handles file access errors gracefully
-            { Write-ApplicationLog -Module "Logging.Tests" -Message "After error test" -Level "INFO" -Category "Testing" } | Should -Not -Throw
-        }
+
+    It 'flattens nested properties into the entry' {
+        Add-ApplicationLog -Module 'UnitTest' -Message 'with props' -Properties @{ Count = 3; Nested = @{ A = 1 } } 6>$null
+        $entry = Get-LogEntries $script:LogPath | Where-Object Message -eq 'with props'
+        $entry.Properties.Count | Should -Be 3
+        $entry.Properties.Nested | Should -Be 'A=1'
     }
-    
-    Context "Thread Safety" {
-        It "Should handle concurrent log writes" {
-            $jobs = 1..5 | ForEach-Object {
-                Start-Job -ScriptBlock {
-                    param($ModulePath, $LogPath, $ThreadId)
-                    Import-Module $ModulePath -Force
-                    Initialise-LoggingSystem -LogPath $LogPath -Level "INFO"
-                    
-                    for ($i = 0; $i -lt 20; $i++) {
-                            Write-ApplicationLog -Module "Logging.Tests" -Message "Thread $ThreadId message $i" -Level "INFO" -Category "Concurrency"
-                        Start-Sleep -Milliseconds 10
-                    }
-                } -ArgumentList "$PSScriptRoot\..\..\Modules\Logging.psm1", $script:TestLogPath, $_
-            }
-            
-            $jobs | Wait-Job | Remove-Job
-            
-            # Log file should exist and contain messages from all threads
-            Test-Path $script:TestLogPath | Should -Be $true
-            $logContent = Get-Content $script:TestLogPath -Raw
-            $logContent | Should -Match "Thread.*message"
-        }
+
+    It 'rejects an unknown level' {
+        { Add-ApplicationLog -Message 'x' -Level 'VERBOSE' 6>$null } | Should -Throw
+    }
+
+    It 'rotates the log once it exceeds the size limit' {
+        New-LoggingSystem -LogPath $script:LogPath -Level 'INFO' -MaxSizeMB 0 -MaxFiles 3 6>$null
+        1..3 | ForEach-Object { Add-ApplicationLog -Module 'UnitTest' -Message "entry $_" 6>$null }
+        $rotated = Join-Path (Split-Path $script:LogPath) ("{0}.1.log" -f [IO.Path]::GetFileNameWithoutExtension($script:LogPath))
+        Test-Path $rotated | Should -BeTrue
+    }
+
+    It 'Add-ErrorLog records the exception type and operation' {
+        Add-ErrorLog -Operation 'Synthesis' -Exception ([System.InvalidOperationException]::new('boom')) 6>$null
+        $entry = Get-LogEntries $script:LogPath | Where-Object Level -eq 'ERROR' | Select-Object -Last 1
+        $entry.Message | Should -Be 'Error in Synthesis: boom'
+        $entry.Properties.ExceptionType | Should -Be 'InvalidOperationException'
     }
 }
