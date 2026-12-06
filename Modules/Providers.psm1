@@ -81,7 +81,7 @@ function Initialize-TTSProviders {
 function Get-AvailableProviders {
     <#
     .SYNOPSIS
-    Returns one row per provider: Name, DisplayName, Description, Status, ModulePath.
+    Returns one row per provider: Name, DisplayName, Description, Status, ModulePath, Error.
     #>
     foreach ($name in $script:LoadedProviders.Keys) {
         $entry = $script:LoadedProviders[$name]
@@ -98,6 +98,7 @@ function Get-AvailableProviders {
             Description = $description
             Status      = $entry.Status
             ModulePath  = $entry.ModulePath
+            Error       = $entry.Error
         }
     }
 }
