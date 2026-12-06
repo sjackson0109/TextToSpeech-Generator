@@ -65,6 +65,10 @@ Describe 'Get-TTSVoiceOptionLists' {
             $lists = Get-TTSVoiceOptionLists -VoiceOptions $provider.GetVoiceOptions()
             $lists[0].Key | Should -Be 'Voice' -Because "$name must offer voices"
             $lists[0].Items.Count | Should -BeGreaterThan 0 -Because "$name must list default voices"
+            $choice = Get-TTSFormatChoice -VoiceOptions $provider.GetVoiceOptions() -SupportedFormats $provider.SupportedFormats
+            if (@($provider.SupportedFormats).Count -gt 1) {
+                $choice.PassToProvider | Should -BeTrue -Because "$name offers several formats, so the File Type choice must reach it"
+            }
         }
     }
 }

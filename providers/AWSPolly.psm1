@@ -251,7 +251,8 @@ class AWSPollyTTSProvider : TTSProvider {
         return @{
             Voices           = @($voices)
             Engines          = $script:PollyEngines
-            Defaults         = @{ Voices = $defaultVoice; Engines = 'neural' }
+            Formats          = @($script:PollyFormats.Keys)
+            Defaults         = @{ Voices = $defaultVoice; Engines = 'neural'; Formats = 'mp3' }
             SupportsAdvanced = $true
         }
     }
