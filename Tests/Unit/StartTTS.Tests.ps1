@@ -35,3 +35,20 @@ Describe 'StartTTS.ps1 command line' {
         $result.Output | Should -Match 'Unknown provider'
     }
 }
+
+Describe 'StartTTS.ps1 environment overrides' {
+    It 'takes the API key from the TTS_OPENAI_APIKEY variable' {
+        $env:TTS_OPENAI_APIKEY = 'not-a-real-key-for-tests'
+        try {
+            $target = Join-Path $TestDrive 'env.mp3'
+            $result = Invoke-StartTTS @('-Provider', 'OpenAI', '-Text', 'Hello', '-OutputPath', $target, '-ConfigPath', (Join-Path $TestDrive 'env.json'))
+            # Configured, so it reaches the API; the fake key is rejected (or there is no network)
+            $result.ExitCode | Should -Be 1
+            $result.Output | Should -Not -Match 'not configured'
+            $result.Output | Should -Not -Match 'not-a-real-key-for-tests'
+            Test-Path $target | Should -BeFalse
+        } finally {
+            Remove-Item Env:\TTS_OPENAI_APIKEY -ErrorAction SilentlyContinue
+        }
+    }
+}

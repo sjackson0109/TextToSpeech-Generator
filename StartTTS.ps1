@@ -49,6 +49,11 @@ Opens the window.
 .\StartTTS.ps1 -Provider Azure -Text "Welcome to the service" -OutputPath C:\Audio\welcome.mp3
 
 .EXAMPLE
+$env:TTS_OPENAI_APIKEY = '<key>'; .\StartTTS.ps1 -Provider OpenAI -Text "Hello" -OutputPath .\hello.mp3
+Settings can come from environment variables named TTS_<PROVIDER>_<SETTING>, which is useful on build
+servers and on systems where keys cannot be saved encrypted.
+
+.EXAMPLE
 .\StartTTS.ps1 -Provider OpenAI -InputFile .\examples\script.csv -OutputPath C:\Audio -SkipExisting
 #>
 [CmdletBinding(DefaultParameterSetName = 'Window')]
@@ -153,6 +158,15 @@ switch ($mode) {
         }
         $providerName = $instance.Name
         if ($settings.Providers.ContainsKey($providerName)) { $instance.Configuration = $settings.Providers[$providerName].Clone() }
+        # Environment variables override saved settings, e.g. TTS_OPENAI_APIKEY or TTS_AZURE_REGION
+        $prefix = "TTS_$($providerName.ToUpperInvariant())_"
+        foreach ($variable in (Get-ChildItem Env: | Where-Object { $_.Name.ToUpperInvariant().StartsWith($prefix) })) {
+            $setting = $variable.Name.Substring($prefix.Length)
+            $existing = @($instance.Configuration.Keys) | Where-Object { $_ -eq $setting } | Select-Object -First 1
+            if ($existing) { $setting = $existing }
+            $instance.Configuration[$setting] = $variable.Value
+            if (Test-TTSSecretKey $setting) { Register-LogSecret -Value $variable.Value }
+        }
         $validation = $instance.ValidateConfiguration($instance.Configuration)
         if (-not $validation.IsValid) {
             Write-Console ("$providerName is not configured: " + ($validation.Errors -join '; ') + '. Configure it in the window first.') 'ERROR'

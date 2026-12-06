@@ -1,5 +1,5 @@
 @{
-    # Rules that report Error severity fail CI. Warnings are reported but do not fail the build yet.
+    # Any Error or Warning finding fails CI.
     Severity     = @('Error', 'Warning')
     ExcludeRules = @(
         # The app writes coloured console output on purpose.
