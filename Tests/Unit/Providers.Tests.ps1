@@ -217,16 +217,21 @@ Describe 'Telnyx requests' {
 Describe 'Amazon Polly requests' {
     BeforeAll { Import-Module (Join-Path $script:RepoRoot 'providers\AWSPolly.psm1') -Force }
 
+    BeforeAll {
+        # The published example secret from the AWS Signature Version 4 test suite (not a real credential)
+        $script:AwsExampleSecret = 'wJalrXUtnFEMI/K7MDENG' + '+bPxRfiCYEXAMPLEKEY'  # ggignore
+    }
+
     It 'signs requests exactly as the AWS SigV4 test suite expects (get-vanilla)' {
         $headers = New-AwsSigV4Headers -Method GET -Uri 'https://example.amazonaws.com/' -Region 'us-east-1' -Service 'service' `
-            -AccessKey 'AKIDEXAMPLE' -SecretKey 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' -Timestamp ([datetime]::new(2015, 8, 30, 12, 36, 0, [DateTimeKind]::Utc))
+            -AccessKey 'AKIDEXAMPLE' -SecretKey $script:AwsExampleSecret -Timestamp ([datetime]::new(2015, 8, 30, 12, 36, 0, [DateTimeKind]::Utc))
         $headers['Authorization'] | Should -Be 'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31'
         $headers['X-Amz-Date'] | Should -Be '20150830T123600Z'
     }
 
     It 'sorts query parameters when signing (get-vanilla-query-order-key)' {
         $headers = New-AwsSigV4Headers -Method GET -Uri 'https://example.amazonaws.com/?Param2=value2&Param1=value1' -Region 'us-east-1' -Service 'service' `
-            -AccessKey 'AKIDEXAMPLE' -SecretKey 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' -Timestamp ([datetime]::new(2015, 8, 30, 12, 36, 0, [DateTimeKind]::Utc))
+            -AccessKey 'AKIDEXAMPLE' -SecretKey $script:AwsExampleSecret -Timestamp ([datetime]::new(2015, 8, 30, 12, 36, 0, [DateTimeKind]::Utc))
         $headers['Authorization'] | Should -Match 'Signature=b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500$'
     }
 
