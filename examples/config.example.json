@@ -1,0 +1,17 @@
+{
+  "ConfigVersion": "4.0",
+  "SelectedProvider": "Azure",
+  "Output": {
+    "Directory": "C:\\Users\\you\\Documents\\TextToSpeech",
+    "Format": "mp3",
+    "ExistingFiles": "Overwrite"
+  },
+  "Providers": {
+    "Azure": { "Region": "uksouth", "Voice": "en-GB-SoniaNeural" },
+    "AWSPolly": { "AccessKey": "AKIA...", "Region": "eu-west-2", "Voice": "Amy" },
+    "OpenAI": { "Model": "gpt-4o-mini-tts", "Voice": "alloy" }
+  },
+  "VoiceOptions": {
+    "Azure": { "Voice": "en-GB-RyanNeural" }
+  }
+}

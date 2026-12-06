@@ -166,7 +166,7 @@ function Invoke-TTSBatch {
         if ($job.Error) {
             $State.Failed++
             [void]$failures.Add([PSCustomObject]@{ Row = $job.Row; FileName = $job.FileName; Error = $job.Error })
-            Add-TTSStateMessage -State $State -Level 'WARNING' -Message "Row $($job.Row) skipped: $($job.Error)"
+            Add-TTSStateMessage -State $State -Level 'WARNING' -Message "Row $($job.Row) not generated: $($job.Error)"
         } elseif ($ExistingFiles -eq 'Skip' -and (Test-Path -LiteralPath $job.OutputPath)) {
             $State.Skipped++
             Add-TTSStateMessage -State $State -Level 'INFO' -Message "Skipped $($job.FileName): file already exists"
