@@ -976,7 +976,7 @@ class GUI {
                                                                     $gui.WriteSafeLog("Connection test not implemented for $displayName", "WARNING")
                                                             }
                                                         } catch {
-                                                            $gui.WriteSafeLog("Error testing credentials for $displayName: $($_.Exception.Message)", "ERROR")
+                                                            $gui.WriteSafeLog("Error testing credentials for ${displayName}: $($_.Exception.Message)", "ERROR")
                                                             $statusMessage = "✗ Error"
                                                         }
                                                         if ($gui.Window.CredentialsStatus) {
@@ -1528,7 +1528,7 @@ function Show-AdvancedVoiceSettings {
                 # Get provider instance
                 $providerInstance = Get-TTSProvider -ProviderName $Provider
                 if (-not $providerInstance) {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Provider instance not found for $Provider" -Level "ERROR"
+                        Add-ApplicationLog -Module "GUI" -Message "Provider instance not found for $Provider" -Level "ERROR"
                         [System.Windows.MessageBox]::Show(
                                 "Provider not found. Please ensure the provider module is loaded.",
                                 "Advanced Settings Error",
@@ -1540,7 +1540,7 @@ function Show-AdvancedVoiceSettings {
                 
                 # Check if provider has ShowAdvancedVoiceDialog method
                 if (-not ($providerInstance.PSObject.Methods.Name -contains 'ShowAdvancedVoiceDialog')) {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice Dialogue not yet implemented for $Provider" -Level "WARNING"
+                        Add-ApplicationLog -Module "GUI" -Message "Advanced voice Dialogue not yet implemented for $Provider" -Level "WARNING"
                         [System.Windows.MessageBox]::Show(
                                 "Advanced voice settings are not yet implemented for $Provider.`n`nThis feature is currently available for OpenAI only.",
                                 "Advanced Settings",
@@ -1554,7 +1554,7 @@ function Show-AdvancedVoiceSettings {
                 $currentConfig = @{}
                 if ($providerInstance.Configuration -and $providerInstance.Configuration.Count -gt 0) {
                         $currentConfig = $providerInstance.Configuration
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Using existing configuration for $Provider advanced Dialogue" -Level "DEBUG"
+                        Add-ApplicationLog -Module "GUI" -Message "Using existing configuration for $Provider advanced Dialogue" -Level "DEBUG"
                 } else {
                         # Try to load from config.json
                         try {
@@ -1567,16 +1567,16 @@ function Show-AdvancedVoiceSettings {
                                                 foreach ($key in $providerConfig.PSObject.Properties.Name) {
                                                         $currentConfig[$key] = $providerConfig.$key
                                                 }
-                                                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Loaded saved configuration for $Provider from config.json" -Level "DEBUG"
+                                                Add-ApplicationLog -Module "GUI" -Message "Loaded saved configuration for $Provider from config.json" -Level "DEBUG"
                                         }
                                 }
                         } catch {
-                                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Failed to load saved config for $Provider`: $($($_.Exception).Message)" -Level "WARNING"
+                                Add-ApplicationLog -Module "GUI" -Message "Failed to load saved config for $Provider`: $($($_.Exception).Message)" -Level "WARNING"
                         }
                 }
                 
                 # Call the provider's advanced Dialogue
-                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Calling ShowAdvancedVoiceDialog for $Provider" -Level "DEBUG"
+                Add-ApplicationLog -Module "GUI" -Message "Calling ShowAdvancedVoiceDialog for $Provider" -Level "DEBUG"
                 $result = $providerInstance.ShowAdvancedVoiceDialog($currentConfig)
                 
                 # Handle the result
@@ -1593,7 +1593,7 @@ function Show-AdvancedVoiceSettings {
                                 }
                         }
                         
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice settings saved for $Provider" -Level "INFO"
+                        Add-ApplicationLog -Module "GUI" -Message "Advanced voice settings saved for $Provider" -Level "INFO"
                         [System.Windows.MessageBox]::Show(
                                 "Advanced voice settings saved successfully for $Provider!",
                                 "Advanced Settings",
@@ -1601,13 +1601,13 @@ function Show-AdvancedVoiceSettings {
                                 [System.Windows.MessageBoxImage]::Information
                         )
                 } elseif ($result -and -not $result.Success) {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice settings Dialogue Cancelled for $Provider" -Level "DEBUG"
+                        Add-ApplicationLog -Module "GUI" -Message "Advanced voice settings Dialogue Cancelled for $Provider" -Level "DEBUG"
                 } else {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice settings Dialogue failed for $Provider" -Level "WARNING"
+                        Add-ApplicationLog -Module "GUI" -Message "Advanced voice settings Dialogue failed for $Provider" -Level "WARNING"
                 }
                 
         } catch {
-                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Error in Show-AdvancedVoiceSettings for $Provider`: $($($_.Exception).Message)" -Level "ERROR"
+                Add-ApplicationLog -Module "GUI" -Message "Error in Show-AdvancedVoiceSettings for $Provider`: $($($_.Exception).Message)" -Level "ERROR"
                 [System.Windows.MessageBox]::Show(
                         "Error opening advanced voice settings:`n$($_.Exception.Message)",
                         "Advanced Settings Error",

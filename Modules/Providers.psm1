@@ -1,344 +1,208 @@
-﻿# Returns a table of available providers with details
-function Get-AvailableProviders {
-    <#
-    .SYNOPSIS
-    Returns a table of all available TTS providers with metadata
-    #>
-    $table = @()
-    foreach ($providerName in $script:LoadedProviders.Keys) {
-        $info = $script:LoadedProviders[$providerName]
-        $modulePath = $info.ModulePath
-        # Import module if not already loaded
-        if ($modulePath -and -not (Get-Module -Name $info.ModuleName)) {
-            Import-Module $modulePath -Force -Global -ErrorAction SilentlyContinue
-        }
-        # Try to get provider metadata
-        $providerInfo = $null
-        try {
-            if (Get-Command Get-TTSProviderInfo -Module $info.ModuleName -ErrorAction SilentlyContinue) {
-                $providerInfo = & (Get-Command Get-TTSProviderInfo -Module $info.ModuleName)
-            }
-        } catch {}
-        if ($providerInfo -and $providerInfo.Name -and $providerInfo.DisplayName) {
-            $table += [PSCustomObject]@{
-                Name        = $providerInfo.Name
-                DisplayName = $providerInfo.DisplayName
-                Description = $providerInfo.Description
-                Status      = $info.Status
-                ModulePath  = $modulePath
-            }
-        } else {
-            $table += [PSCustomObject]@{
-                Name        = $providerName
-                DisplayName = $providerName
-                Description = ''
-                Status      = $info.Status
-                ModulePath  = $modulePath
-            }
-        }
-    }
-    return $table
-}
-# AllProviders Module - TTS Provider Orchestrator
-# Dynamically discovers and loads all TTS provider modules
+﻿# Providers.psm1 - discovers, loads and hands out TTS provider instances.
+#
+# Each *.psm1 in ..\providers is a provider. Its file name is the canonical provider name
+# (e.g. 'Azure'), and it must export New-<Name>TTSProviderInstance returning a [TTSProvider].
+
 if (-not (Get-Module -Name 'Logging')) {
-	Import-Module (Resolve-Path (Join-Path $PSScriptRoot '.\Logging.psm1')).Path
+    Import-Module (Join-Path $PSScriptRoot 'Logging.psm1')
 }
-$ProvidersPath = Join-Path (Split-Path $PSScriptRoot -Parent) "providers"
 
-Write-Verbose "AllProviders module initialising from: $PSScriptRoot"
-Write-Verbose "Looking for provider modules in: $ProvidersPath"
+$script:ProvidersPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'providers'
 
-# Registry of loaded providers
-$script:LoadedProviders = @{}
-$script:ProviderModules = @()
+# Name -> @{ ModuleName; ModulePath; Module; Instance; Status; Error; LoadedAt }
+$script:LoadedProviders = [ordered]@{}
 
+function Write-ProvidersLog {
+    param([string]$Message, [string]$Level = 'INFO')
+    Add-ApplicationLog -Module 'Providers' -Message $Message -Level $Level
+}
 
 function Import-TTSProviderModule {
     <#
     .SYNOPSIS
-    Imports a TTS provider module
+    Imports one provider module and creates its instance.
     #>
     param(
-        [Parameter(Mandatory=$true)]
-        [string]$ProviderPath,
+        [Parameter(Mandatory = $true)][string]$ProviderPath,
         [string]$ProviderName
     )
-    
-    try {
-        Write-Verbose "Attempting to load provider module: $ProviderPath"
-        Import-Module $ProviderPath -Force -Global -ErrorAction Stop
-        
-        $moduleName = [System.IO.Path]::GetFileNameWithoutExtension($ProviderPath)
-        $script:ProviderModules += $moduleName
-        
-        if ($ProviderName) {
-            $script:LoadedProviders[$ProviderName] = @{
-                ModulePath = $ProviderPath
-                ModuleName = $moduleName
-                LoadedAt = Get-Date
-                Status = "Loaded"
-            }
-        }
-        
-    Add-ApplicationLog -Module "Providers" -Message "Loaded module: $moduleName" -Level "INFO"
-        return $true
+    if (-not $ProviderName) { $ProviderName = [System.IO.Path]::GetFileNameWithoutExtension($ProviderPath) }
+    $entry = @{
+        ModuleName = $ProviderName
+        ModulePath = $ProviderPath
+        Module     = $null
+        Instance   = $null
+        Status     = 'Not Loaded'
+        Error      = $null
+        LoadedAt   = Get-Date
     }
-    catch {
-    Add-ApplicationLog -Module "Providers" -Message "Failed to load provider module $ProviderPath : $($_.Exception.Message)" -Level "WARNING"
-        Add-ApplicationLog -Module "Providers" -Message "Failed to load provider module $ProviderPath : $($_.Exception.Message)" -Level "ERROR"
+    try {
+        $module = Import-Module $ProviderPath -Force -Global -PassThru -ErrorAction Stop -WarningAction SilentlyContinue
+        $entry.Module = $module
+        $factoryName = "New-$($ProviderName)TTSProviderInstance"
+        if (-not $module.ExportedFunctions.ContainsKey($factoryName)) {
+            throw "module does not export $factoryName"
+        }
+        $entry.Instance = & $module.ExportedFunctions[$factoryName]
+        $entry.Status = 'Loaded'
+        Write-ProvidersLog -Message "Loaded provider: $ProviderName"
+        $script:LoadedProviders[$ProviderName] = $entry
+        return $true
+    } catch {
+        $entry.Status = 'Error'
+        $entry.Error = $_.Exception.Message
+        $script:LoadedProviders[$ProviderName] = $entry
+        Write-ProvidersLog -Message "Failed to load provider $ProviderName from $ProviderPath : $($_.Exception.Message)" -Level 'ERROR'
         return $false
     }
 }
 
-function Initialise-TTSProviders {
+function Initialize-TTSProviders {
     <#
     .SYNOPSIS
-    Discovers and loads all TTS provider modules
+    Discovers and loads every provider module. Safe to call again to reload.
     #>
-    
-    Add-ApplicationLog -Module "Providers" -Message "Initialising TTS providers" -Level "INFO"
-    
-    # Check if Providers directory exists
-    if (-not (Test-Path $ProvidersPath)) {
-        Add-ApplicationLog -Module "Providers" -Message "Providers directory not found: $ProvidersPath" -Level "WARNING"
-        Add-ApplicationLog -Module "Providers" -Message "Creating Providers directory: $ProvidersPath" -Level "INFO"
-        New-Item -ItemType Directory -Path $ProvidersPath -Force | Out-Null
+    Write-ProvidersLog -Message "Loading TTS providers from $script:ProvidersPath"
+    $script:LoadedProviders = [ordered]@{}
+    if (-not (Test-Path -LiteralPath $script:ProvidersPath)) {
+        Write-ProvidersLog -Message "Providers folder not found: $script:ProvidersPath" -Level 'ERROR'
+        return @{ LoadedCount = 0; FailedCount = 0; Providers = @() }
     }
-    
-    $loadedCount = 0
-    $failedCount = 0
-
-    # Dynamically discover all provider modules in Providers directory
-    $providerFiles = Get-ChildItem -Path $ProvidersPath -Filter "*.psm1" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notmatch "^DECOM-" }
-
-    foreach ($providerFile in $providerFiles) {
-        $providerName = $providerFile.BaseName
-        if (Import-TTSProviderModule -ProviderPath $providerFile.FullName -ProviderName $providerName) {
-            $loadedCount++
-            Add-ApplicationLog -Module "Providers" -Message "OK Loaded provider: $providerName" -Level "INFO"
-        }
-        else {
-            $failedCount++
-            Add-ApplicationLog -Module "Providers" -Message "FAILED to load: $providerName" -Level "ERROR"
-        }
+    $loaded = 0
+    $failed = 0
+    $files = Get-ChildItem -LiteralPath $script:ProvidersPath -Filter '*.psm1' -File | Where-Object { $_.Name -notmatch '^DECOM-' } | Sort-Object Name
+    foreach ($file in $files) {
+        if (Import-TTSProviderModule -ProviderPath $file.FullName -ProviderName $file.BaseName) { $loaded++ } else { $failed++ }
     }
-    
-    Add-ApplicationLog -Module "Providers" -Message "TTS Providers initialised: $loadedCount loaded, $failedCount failed" -Level "INFO"
-    
-    return @{
-        LoadedCount = $loadedCount
-        FailedCount = $failedCount
-        Providers = $script:LoadedProviders.Keys
-    }
+    Write-ProvidersLog -Message "TTS providers loaded: $loaded, failed: $failed"
+    return @{ LoadedCount = $loaded; FailedCount = $failed; Providers = @($script:LoadedProviders.Keys) }
 }
 
-function Test-TTSProviderCapabilities {
+function Get-AvailableProviders {
     <#
     .SYNOPSIS
-    Tests and reports capabilities of all loaded TTS providers
+    Returns one row per provider: Name, DisplayName, Description, Status, ModulePath.
     #>
-    
-    Add-ApplicationLog -Module "Providers" -Message "Testing TTS provider capabilities" -Level "INFO"
-    
-    $results = @{}
-    
-    foreach ($providerName in $script:LoadedProviders.Keys) {
-        try {
-            # Try to get provider-specific test function
-            $testFunctionName = "Test-${providerName}Capabilities" -replace "\s", ""
-            
-            if (Get-Command $testFunctionName -ErrorAction SilentlyContinue) {
-                $results[$providerName] = & $testFunctionName
-            }
-            else {
-                # Default capability report
-                $results[$providerName] = @{
-                    Status = "Available"
-                    Capabilities = @{
-                        MaxTextLength = 5000
-                        SupportedFormats = @("mp3", "wav")
-                        SupportsSSML = $true
-                    }
-                    AvailableVoices = 0
-                    Message = "Provider loaded successfully"
-                }
-            }
+    foreach ($name in $script:LoadedProviders.Keys) {
+        $entry = $script:LoadedProviders[$name]
+        $displayName = $name
+        $description = ''
+        if ($entry.Instance) {
+            $info = $entry.Instance.GetProviderInfo()
+            if ($info.DisplayName) { $displayName = $info.DisplayName }
+            $description = $info.Description
         }
-        catch {
-            $results[$providerName] = @{
-                Status = "Error"
-                Error = $_.Exception.Message
-                Message = "Provider test failed"
-            }
+        [PSCustomObject]@{
+            Name        = $name
+            DisplayName = $displayName
+            Description = $description
+            Status      = $entry.Status
+            ModulePath  = $entry.ModulePath
         }
     }
-    
-    # Add any providers that failed to load (dynamically)
-    $providerFiles = Get-ChildItem -Path $ProvidersPath -Filter "*.psm1" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notmatch "^DECOM-" }
-    foreach ($providerFile in $providerFiles) {
-        $providerName = $providerFile.BaseName
-        if (-not $results.ContainsKey($providerName)) {
-            $results[$providerName] = @{
-                Status = "Not Loaded"
-                Message = "Provider module not found or failed to load"
-            }
-        }
-    }
-    
-    return $results
-}
-
-function Get-TTSProvider {
-    <#
-    .SYNOPSIS
-    Gets a TTS provider instance by name
-    #>
-    param(
-        [Parameter(Mandatory=$true)]
-        [string]$ProviderName
-    )
-    
-    if ($script:LoadedProviders.ContainsKey($ProviderName)) {
-        $providerInfo = $script:LoadedProviders[$ProviderName]
-        
-        # Check if we already have a class instance
-        if ($providerInfo.Instance) {
-            return $providerInfo.Instance
-        }
-        
-        # Create provider class instance using factory function from module
-        try {
-            # Dynamically find factory function for provider
-            $factoryFunction = "New-${ProviderName}TTSProviderInstance" -replace "[\s-]", ""
-            if (Get-Command -Name $factoryFunction -ErrorAction SilentlyContinue) {
-                $instance = & $factoryFunction
-            } else {
-                $instance = $null
-            }
-            if ($instance) {
-                $providerInfo.Instance = $instance
-                Add-ApplicationLog -Module "Providers" -Message "Created provider instance for: $ProviderName" -Level "DEBUG"
-                return $instance
-            }
-        } catch {
-            Add-ApplicationLog -Module "Providers" -Message "Failed to create provider instance for ${ProviderName}: $($_.Exception.Message)" -Level "WARNING"
-        }
-        # Fall back to metadata
-        return $providerInfo
-    }
-    
-    Add-ApplicationLog -Module "Providers" -Message "Provider not found: $ProviderName" -Level "WARNING"
-    return $null
 }
 
 function Get-AvailableTTSProviders {
     <#
     .SYNOPSIS
-    Returns list of all available TTS providers
+    Returns the names of providers that loaded successfully.
     #>
-    
-    return $script:LoadedProviders.Keys | Sort-Object
+    return @($script:LoadedProviders.Keys | Where-Object { $script:LoadedProviders[$_].Instance } | Sort-Object)
+}
+
+function Get-TTSProvider {
+    <#
+    .SYNOPSIS
+    Returns the provider instance for a name (case-insensitive), or $null.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ProviderName)
+    foreach ($name in $script:LoadedProviders.Keys) {
+        if ($name -eq $ProviderName) { return $script:LoadedProviders[$name].Instance }
+    }
+    Write-ProvidersLog -Message "Provider not found: $ProviderName" -Level 'WARNING'
+    return $null
 }
 
 function Register-TTSProvider {
     <#
     .SYNOPSIS
-    Manually registers a TTS provider
+    Registers a provider instance created outside the providers folder (used by tests and extensions).
     #>
     param(
-        [Parameter(Mandatory=$true)]
-        [string]$ProviderName,
-        [Parameter(Mandatory=$true)]
-        [hashtable]$ProviderInfo
+        [Parameter(Mandatory = $true)][string]$ProviderName,
+        [Parameter(Mandatory = $true)]$Instance
     )
-    
-    $script:LoadedProviders[$ProviderName] = $ProviderInfo
-    Add-ApplicationLog -Module "Providers" -Message "Registered TTS provider: $ProviderName" -Level "INFO"
+    $script:LoadedProviders[$ProviderName] = @{
+        ModuleName = $ProviderName; ModulePath = $null; Module = $null
+        Instance = $Instance; Status = 'Loaded'; Error = $null; LoadedAt = Get-Date
+    }
+    Write-ProvidersLog -Message "Registered TTS provider: $ProviderName"
+}
+
+function Test-TTSProviderCapabilities {
+    <#
+    .SYNOPSIS
+    Reports each provider's load status and whether it has enough configuration to run.
+    #>
+    $results = [ordered]@{}
+    foreach ($name in $script:LoadedProviders.Keys) {
+        $entry = $script:LoadedProviders[$name]
+        if (-not $entry.Instance) {
+            $results[$name] = @{ Status = 'Error'; Message = $entry.Error }
+            continue
+        }
+        $validation = $entry.Instance.ValidateConfiguration($entry.Instance.Configuration)
+        $results[$name] = @{
+            Status       = if ($validation.IsValid) { 'Available' } else { 'Not Configured' }
+            Capabilities = $entry.Instance.GetProviderInfo()
+            Message      = ($validation.Errors -join '; ')
+        }
+    }
+    return $results
 }
 
 function Get-ProviderStatus {
-    <#
-    .SYNOPSIS
-    Gets status of all providers
-    #>
-    
-    $status = @{
-        TotalProviders = $script:LoadedProviders.Count
-        LoadedProviders = $script:LoadedProviders.Keys | Sort-Object
-        ProviderDetails = @{}
+    $details = @{}
+    foreach ($name in $script:LoadedProviders.Keys) {
+        $entry = $script:LoadedProviders[$name]
+        $details[$name] = @{ Status = $entry.Status; Error = $entry.Error; ModulePath = $entry.ModulePath; LoadedAt = $entry.LoadedAt }
     }
-    
-    foreach ($providerName in $script:LoadedProviders.Keys) {
-        $status.ProviderDetails[$providerName] = $script:LoadedProviders[$providerName]
+    return @{
+        TotalProviders  = $script:LoadedProviders.Count
+        LoadedProviders = Get-AvailableTTSProviders
+        ProviderDetails = $details
     }
-    
-    return $status
 }
 
-# Initialise providers on module load
-$initResult = Initialise-TTSProviders
-
-if ($initResult.LoadedCount -eq 0) {
-    Add-ApplicationLog -Module "Providers" -Message "No provider modules found in Providers directory." -Level "WARNING"
-    Add-ApplicationLog -Module "Providers" -Message "To add TTS providers, create provider modules in: $ProvidersPath" -Level "INFO"
-}
-else {
-    Add-ApplicationLog -Module "Providers" -Message "Successfully loaded $($initResult.LoadedCount) TTS provider(s)" -Level "INFO"
-}
-
-# Export functions
 function Show-ProviderConfiguration {
     <#
     .SYNOPSIS
-    Shows the configuration Dialogue for a specific TTS provider
-    .PARAMETER Provider
-    The name of the provider (e.g., "Any available provider module name")
+    Opens the configuration dialog for a provider and stores the result on its instance.
     #>
-    param(
-        [Parameter(Mandatory=$true)]
-        [string]$Provider
-    )
-    
-    try {
-        Add-ApplicationLog -Module "Providers" -Message "Opening configuration Dialogue for provider: $Provider" -Level "INFO"
-        
-        # Dynamically map provider name to setup function
-        $setupFunction = "Show-${Provider}ProviderSetup" -replace "[\s-]", ""
-        if (-not (Get-Command $setupFunction -ErrorAction SilentlyContinue)) {
-            Add-ApplicationLog -Module "Providers"-Message "Provider setup function '$setupFunction' not found for provider: $Provider" -Level "WARNING"
-            [System.Windows.MessageBox]::Show(
-                "Configuration function for $Provider is not yet implemented.`n`nFunction expected: $setupFunction",
-                "Provider Configuration",
-                [System.Windows.MessageBoxButton]::OK,
-                [System.Windows.MessageBoxImage]::Warning
-            )
-            return
-        }
-        # Call the provider-specific setup function
-        Add-ApplicationLog -Module "Providers" -Message "Calling provider setup function: $setupFunction" -Level "INFO"
-        & $setupFunction
-        
-    } catch {
-        Add-ApplicationLog -Module "Providers" -Message "Error opening provider configuration: $($_.Exception.Message)" -Level "ERROR"
-        [System.Windows.MessageBox]::Show(
-            "Failed to open configuration for $Provider`:`n`n$($_.Exception.Message)",
-            "Configuration Error",
-            [System.Windows.MessageBoxButton]::OK,
-            [System.Windows.MessageBoxImage]::Error
-        )
+    param([Parameter(Mandatory = $true)][string]$Provider)
+    $instance = Get-TTSProvider -ProviderName $Provider
+    if (-not $instance) { return @{ Success = $false; Error = "Provider '$Provider' is not loaded" } }
+    $result = $instance.ShowConfigurationDialog($instance.Configuration)
+    if ($result.Success) {
+        foreach ($key in $result.Keys) { if ($key -ne 'Success') { $instance.Configuration[$key] = $result[$key] } }
     }
+    return $result
+}
+
+# Load providers when the module is imported
+$initResult = Initialize-TTSProviders
+if ($initResult.LoadedCount -eq 0) {
+    Write-ProvidersLog -Message "No provider modules could be loaded from $script:ProvidersPath" -Level 'WARNING'
 }
 
 Export-ModuleMember -Function @(
-    'Test-TTSProviderCapabilities',
-    'Get-TTSProvider',
-    'Get-AvailableTTSProviders',
-    'Get-AvailableProviders',
-    'Register-TTSProvider',
-    'Get-ProviderStatus',
+    'Initialize-TTSProviders',
     'Import-TTSProviderModule',
+    'Get-AvailableProviders',
+    'Get-AvailableTTSProviders',
+    'Get-TTSProvider',
+    'Register-TTSProvider',
+    'Test-TTSProviderCapabilities',
+    'Get-ProviderStatus',
     'Show-ProviderConfiguration'
 )

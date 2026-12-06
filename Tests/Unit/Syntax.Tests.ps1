@@ -5,16 +5,8 @@
 BeforeDiscovery {
     $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
-    # Files known to be broken on main. Each entry is fixed (and removed from this list) by the
-    # "make every module load" PR. Do not add to this list.
-    $script:KnownBroken = @(
-        'Modules/GUI.psm1',
-        'providers/Azure.psm1',
-        'providers/ElevenLabs.psm1',
-        'providers/GoogleCloud.psm1',
-        'providers/Telnyx.psm1',
-        'providers/Twilio.psm1'
-    )
+    # Add a path here only as a temporary, tracked exception.
+    $script:KnownBroken = @()
 
     $script:ScriptFiles = Get-ChildItem -Path $repoRoot -Recurse -Include *.ps1, *.psm1, *.psd1 -File |
         Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' } |
@@ -36,5 +28,16 @@ Describe 'Script syntax' {
         $syntaxErrors = @($errors | Where-Object { $_.ErrorId -ne 'TypeNotFound' })
         $messages = $syntaxErrors | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }
         $messages | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Script encoding' {
+    # Windows PowerShell 5.1 reads BOM-less files as ANSI, which corrupts non-ASCII characters
+    # (for example the tick and cross symbols used in the GUI) and can break parsing.
+    It '<Name> has a UTF-8 BOM if it contains non-ASCII characters' -ForEach $script:ScriptFiles {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+        $hasNonAscii = @($bytes | Where-Object { $_ -gt 0x7F }).Count -gt 0
+        if ($hasNonAscii) { $hasBom | Should -BeTrue -Because 'non-ASCII scripts need a BOM to load correctly on Windows PowerShell 5.1' }
     }
 }

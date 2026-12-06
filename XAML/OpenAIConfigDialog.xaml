@@ -17,7 +17,7 @@
         <Label Content="API Key:" Grid.Row="0" Grid.Column="0" Margin="0,0,8,8"/>
         <PasswordBox x:Name="ApiKeyBox" Grid.Row="0" Grid.Column="1" Margin="0,0,0,8"/>
         <Label Content="Voice:" Grid.Row="1" Grid.Column="0" Margin="0,0,8,8"/>
-        <ComboBox x:Name="VoiceCombo" Grid.Row="1" Grid.Column="1" Margin="0,0,0,8"/>
+        <ComboBox x:Name="VoiceCombo" IsEditable="True" Grid.Row="1" Grid.Column="1" Margin="0,0,0,8"/>
         <Label Content="Model:" Grid.Row="2" Grid.Column="0" Margin="0,0,8,8"/>
         <ComboBox x:Name="ModelCombo" Grid.Row="2" Grid.Column="1" Margin="0,0,0,8"/>
         <Label Content="Format:" Grid.Row="3" Grid.Column="0" Margin="0,0,8,8"/>

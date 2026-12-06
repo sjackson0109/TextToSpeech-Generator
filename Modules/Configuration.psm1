@@ -331,17 +331,6 @@ function Get-ProviderConfiguration {
     return @{}
 }
 
-function Get-AvailableProviders {
-    return @(
-        "AWS Polly",
-        "Azure Cognitive Services", 
-        "Google Cloud",
-        "Twilio",
-        "VoiceForge",
-        "VoiceWare"
-    )
-}
-
 # Export functions
 Export-ModuleMember -Function @(
     'Test-ConfigurationValid',
@@ -350,6 +339,5 @@ Export-ModuleMember -Function @(
     'Get-ConfigurationProfiles',
     'Get-ConfigurationTemplates',
     'Update-ProviderConfiguration',
-    'Get-ProviderConfiguration',
-    'Get-AvailableProviders'
+    'Get-ProviderConfiguration'
 )
