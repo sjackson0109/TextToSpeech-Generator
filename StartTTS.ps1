@@ -87,7 +87,7 @@ if ($mode -eq 'Window' -and $isWindowsHost -and [System.Threading.Thread]::Curre
 $modules = Join-Path $PSScriptRoot 'Modules'
 Import-Module (Join-Path $modules 'Logging.psm1') -Global -Force
 $logPath = Join-Path $PSScriptRoot 'application.log'
-New-LoggingSystem -LogPath $logPath -Level $LogLevel 6>$null
+New-LoggingSystem -LogPath $logPath -Level $LogLevel -NoConsole
 foreach ($name in @('Settings', 'Generation', 'Providers')) {
     Import-Module (Join-Path $modules "$name.psm1") -Global -Force
 }

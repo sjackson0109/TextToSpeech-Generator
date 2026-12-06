@@ -157,6 +157,7 @@ function Format-TTSLogLine {
 
 function Write-GuiLog {
     param([string]$Message, [string]$Level = 'INFO', [switch]$NoFile, [datetime]$Time = (Get-Date))
+    $Message = Protect-LogText $Message
     if (-not $NoFile -and (Get-Command -Name Add-ApplicationLog -ErrorAction SilentlyContinue)) {
         Add-ApplicationLog -Module 'GUI' -Message $Message -Level $Level
     }

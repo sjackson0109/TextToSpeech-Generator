@@ -28,6 +28,17 @@ $script:ProviderAliases = @{
     'telnyx'                   = 'Telnyx'
 }
 
+function Register-TTSSettingsSecrets {
+    # Tells the logger to mask every secret value in these settings
+    param([hashtable]$Settings)
+    if (-not (Get-Command -Name Register-LogSecret -ErrorAction SilentlyContinue)) { return }
+    foreach ($config in $Settings.Providers.Values) {
+        foreach ($key in @($config.Keys)) {
+            if ((Test-TTSSecretKey $key) -and $config[$key] -is [string]) { Register-LogSecret -Value $config[$key] }
+        }
+    }
+}
+
 function Test-TTSWindows {
     return [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
 }
@@ -197,6 +208,7 @@ function Read-TTSSettings {
             }
         }
     }
+    Register-TTSSettingsSecrets -Settings $settings
     return $settings
 }
 
@@ -210,6 +222,7 @@ function Save-TTSSettings {
         [string]$Path = (Get-TTSSettingsPath)
     )
     $canEncrypt = Test-TTSWindows
+    Register-TTSSettingsSecrets -Settings $Settings
     $providers = @{}
     foreach ($name in $Settings.Providers.Keys) {
         $out = [ordered]@{}

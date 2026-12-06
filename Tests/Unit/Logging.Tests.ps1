@@ -68,3 +68,47 @@ Describe 'Logging' {
         $entry.Properties.ExceptionType | Should -Be 'InvalidOperationException'
     }
 }
+
+Describe 'Secret redaction' {
+    BeforeEach {
+        $script:LogPath = Join-Path $TestDrive ("redact-{0}.log" -f [guid]::NewGuid())
+        New-LoggingSystem -LogPath $script:LogPath -Level 'DEBUG' -NoConsole
+    }
+
+    It 'masks <Name>' -ForEach @(
+        @{ Name = 'a JSON api key'; Text = '{"ApiKey": "sk-abcdef1234567890"}'; Secret = 'sk-abcdef1234567890' }
+        @{ Name = 'a key=value pair'; Text = 'SecretAccessKey=wJalrXUtnFEMIabc123'; Secret = 'wJalrXUtnFEMIabc123' }
+        @{ Name = 'a URL key'; Text = 'GET https://texttospeech.googleapis.com/v1/voices?key=AIzaSyA1234567890'; Secret = 'AIzaSyA1234567890' }
+        @{ Name = 'a bearer token'; Text = 'Authorization: Bearer KEY0123456789abcdef'; Secret = 'KEY0123456789abcdef' }
+        @{ Name = 'an Azure header'; Text = 'Ocp-Apim-Subscription-Key: 0123456789abcdef0123'; Secret = '0123456789abcdef0123' }
+        @{ Name = 'an ElevenLabs header'; Text = 'xi-api-key=el_0123456789abcdef'; Secret = 'el_0123456789abcdef' }
+        @{ Name = 'an AWS signature'; Text = 'Credential=AKIA/20250101, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31'; Secret = '5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31' }
+    ) {
+        $masked = Protect-LogText $Text
+        $masked | Should -Not -Match ([regex]::Escape($Secret))
+        $masked | Should -Match '\*\*\*'
+    }
+
+    It 'leaves ordinary messages alone' {
+        Protect-LogText 'ApiKey is required' | Should -Be 'ApiKey is required'
+        Protect-LogText 'Generated C:\Audio\token.mp3 (2048 bytes)' | Should -Be 'Generated C:\Audio\token.mp3 (2048 bytes)'
+    }
+
+    It 'masks registered secret values anywhere in the message and properties' {
+        Register-LogSecret -Value 'plain-secret-value-123'
+        Add-ApplicationLog -Module 'UnitTest' -Message 'request failed for plain-secret-value-123' -Properties @{ Body = 'echo plain-secret-value-123' }
+        $raw = Get-Content -LiteralPath $script:LogPath -Raw
+        $raw | Should -Not -Match 'plain-secret-value-123'
+        $raw | Should -Match 'request failed for \*\*\*'
+    }
+
+    It 'ignores very short values so normal words are not masked' {
+        Register-LogSecret -Value 'abc'
+        Protect-LogText 'abc def' | Should -Be 'abc def'
+    }
+
+    It 'does not write to the console with -NoConsole' {
+        $output = & { Add-ApplicationLog -Module 'UnitTest' -Message 'quiet' } 6>&1
+        $output | Should -BeNullOrEmpty
+    }
+}

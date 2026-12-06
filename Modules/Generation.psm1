@@ -133,6 +133,7 @@ function New-TTSGenerationState {
 
 function Add-TTSStateMessage {
     param($State, [string]$Level, [string]$Message)
+    if (Get-Command -Name Protect-LogText -ErrorAction SilentlyContinue) { $Message = Protect-LogText $Message }
     if ($State) { [void]$State.Messages.Add([PSCustomObject]@{ Level = $Level; Message = $Message; Time = Get-Date }) }
     if (Get-Command -Name Add-ApplicationLog -ErrorAction SilentlyContinue) { Add-ApplicationLog -Module 'Generation' -Message $Message -Level $Level }
 }
@@ -238,7 +239,10 @@ function Start-TTSGenerationJob {
             param($ModulesRoot, $ProviderName, $ProviderModulePath, $Settings, $Jobs, $Options, $ExistingFiles, $LogPath, $State)
             try {
                 Import-Module (Join-Path $ModulesRoot 'Logging.psm1') -Force
-                if ($LogPath) { New-LoggingSystem -LogPath $LogPath -Level 'INFO' 6>$null }
+                if ($LogPath) { New-LoggingSystem -LogPath $LogPath -Level 'INFO' -NoConsole }
+                foreach ($key in @($Settings.Keys)) {
+                    if ($key -match '(?i)(apikey|api_key|secret|token|password)' -and $Settings[$key] -is [string]) { Register-LogSecret -Value $Settings[$key] }
+                }
                 Import-Module (Join-Path $ModulesRoot 'Generation.psm1') -Force
                 $module = Import-Module $ProviderModulePath -Force -PassThru
                 $factory = $module.ExportedFunctions["New-$($ProviderName)TTSProviderInstance"]
