@@ -19,7 +19,7 @@
         <Label Content="Region:" Grid.Row="1" Grid.Column="0" Margin="0,0,8,8"/>
         <ComboBox x:Name="RegionCombo" Grid.Row="1" Grid.Column="1" Margin="0,0,0,8"/>
         <Label Content="Voice:" Grid.Row="2" Grid.Column="0" Margin="0,0,8,8"/>
-        <ComboBox x:Name="VoiceCombo" Grid.Row="2" Grid.Column="1" Margin="0,0,0,8"/>
+        <ComboBox x:Name="VoiceCombo" IsEditable="True" Grid.Row="2" Grid.Column="1" Margin="0,0,0,8"/>
         <Label Content="Format:" Grid.Row="3" Grid.Column="0" Margin="0,0,8,8"/>
         <ComboBox x:Name="FormatCombo" Grid.Row="3" Grid.Column="1" Margin="0,0,0,8"/>
         <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">

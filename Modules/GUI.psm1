@@ -1,1621 +1,711 @@
-﻿# GUIModule.psm1 - Unified GUI module for TextToSpeech Generator
-# Consolidates all GUI logic, event handlers, configuration, and provider setup Dialogueueueueueues
+﻿# GUI.psm1 - the main window (XAML\MainWindow.xaml) and its behaviour.
+#
+# The window only collects choices and shows progress. The work is done by:
+#   Providers.psm1   provider discovery and instances
+#   Settings.psm1    config.json with encrypted secrets
+#   Generation.psm1  CSV parsing, output naming and the background generation job
+#
+# The helpers above Show-TTSMainWindow need no WPF, so they are unit-tested on any platform.
 
-# Load required WPF assemblies for GUI functionality - check first, then load if needed
-if (-not [System.Type]::GetType('System.Windows.Markup.XamlReader', $false)) {
-        try {
-                Add-Type -AssemblyName PresentationFramework -ErrorAction Stop
-        } catch {
-                $msg = "Unable to load PresentationFramework. GUI functions will be disabled. Exception: $($_.Exception.Message)"
-                Write-Warning $msg
-                if ($_.Exception.LoaderExceptions) {
-                        foreach ($loaderEx in $_.Exception.LoaderExceptions) {
-                                Write-Warning "LoaderException: $($loaderEx.Message)"
-                        }
-                }
-                if ($_.Exception.GetType().FullName) {
-                        Write-Warning "Exception type: $($_.Exception.GetType().FullName)"
-                }
-                return
-        }
+foreach ($dependency in @('Logging', 'Settings', 'Generation', 'Providers')) {
+    # -Global so that the GUI and the caller share one copy (Providers keeps the loaded provider list)
+    if (-not (Get-Module -Name $dependency)) { Import-Module (Join-Path $PSScriptRoot "$dependency.psm1") -Global }
 }
 
-# Similarly for WinForms if needed
-if (-not [System.Type]::GetType('System.Windows.Forms.Form', $false)) {
-        try {
-                Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-        } catch {
-                $msg = "Unable to load System.Windows.Forms. GUI functions may be limited. Exception: $($_.Exception.Message)"
-                Write-Warning $msg
-                if ($_.Exception.LoaderExceptions) {
-                        foreach ($loaderEx in $_.Exception.LoaderExceptions) {
-                                Write-Warning "LoaderException: " + $($loaderEx.Message)
-                        }
-                }
-                if ($_.Exception.GetType().FullName) {
-                        Write-Warning "Exception type: " + $($_.Exception.GetType().FullName)
-                }
-        }
+$script:AudioExtensions = @('mp3', 'wav', 'ogg', 'opus', 'aac', 'flac', 'pcm', 'webm')
+$script:Ui = $null
+
+#region Pure helpers
+
+function ConvertTo-TTSOptionKey {
+    <#
+    .SYNOPSIS
+    Maps a GetVoiceOptions() list name to the setting key the provider reads (Voices -> Voice).
+    #>
+    param([Parameter(Mandatory = $true)][string]$ListName)
+    if ($ListName.EndsWith('ies')) { return $ListName.Substring(0, $ListName.Length - 3) + 'y' }
+    if ($ListName.EndsWith('s')) { return $ListName.Substring(0, $ListName.Length - 1) }
+    return $ListName
 }
 
-
-# Unified GUI class and all supporting functions
-# (Migrated from GUI.psm1, ModernGUI.psm1, and all legacy GUI/*.psm1)
-if (-not (Get-Module -Name 'Logging')) {
-        Import-Module (Join-Path $PSScriptRoot 'Logging.psm1')
+function Get-TTSVoiceOptionLists {
+    <#
+    .SYNOPSIS
+    Turns a provider's GetVoiceOptions() result into the drop-downs shown under Voice Selection.
+    .OUTPUTS
+    One hashtable per list: Key (setting name), Label, Items, Selected. Voices come first; Formats are
+    excluded because they are shown as the output file type.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$VoiceOptions,
+        [hashtable]$Current = @{}
+    )
+    $skip = @('Defaults', 'SupportsAdvanced', 'Formats')
+    $defaults = if ($VoiceOptions.Defaults) { $VoiceOptions.Defaults } else { @{} }
+    $names = @($VoiceOptions.Keys | Where-Object { $skip -notcontains $_ -and $VoiceOptions[$_] -is [System.Collections.IEnumerable] -and $VoiceOptions[$_] -isnot [string] } | Sort-Object)
+    if ($names -contains 'Voices') { $names = @('Voices') + @($names | Where-Object { $_ -ne 'Voices' }) }
+    $lists = @()
+    foreach ($name in $names) {
+        $key = ConvertTo-TTSOptionKey $name
+        $items = @($VoiceOptions[$name] | ForEach-Object { [string]$_ })
+        $selected = $null
+        if ($Current -and $Current.ContainsKey($key) -and "$($Current[$key])" -ne '') { $selected = [string]$Current[$key] }
+        elseif ($defaults.ContainsKey($name)) { $selected = [string]$defaults[$name] }
+        elseif ($items.Count -gt 0) { $selected = $items[0] }
+        $lists += @{ Key = $key; Label = $key; Items = $items; Selected = $selected }
+    }
+    return , $lists
 }
 
-# Module-wide version variable
-$script:TTSVersion = 'v3.1'
-
-class GUI {
-        [string]$CurrentProfile
-        [object]$Window
-        [bool]$AutoSaveEnabled
-        [object]$ConfigManager
-        [object]$AutoSaveTimer
-        [string]$Version = $script:TTSVersion
-        [string]$XAML = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TextToSpeech Generator" Width="900" SizeToContent="Height" MinHeight="600" MaxHeight="1000" 
-        Background="#FF1E1E1E" WindowStartupLocation="CenterScreen" ResizeMode="CanResize">
-    <Window.Resources>
-        <Style TargetType="GroupBox">
-            <Setter Property="BorderBrush" Value="#FF3E3E42"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Background" Value="#FF2D2D30"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Padding" Value="10"/>
-            <Setter Property="Margin" Value="10,5"/>
-            <Setter Property="FontFamily" Value="Segoe UI"/>
-            <Setter Property="FontSize" Value="11"/>
-        </Style>
-        <Style TargetType="Label">
-            <Setter Property="FontFamily" Value="Segoe UI"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="Padding" Value="0"/>
-        </Style>
-        <Style TargetType="TextBlock">
-            <Setter Property="FontFamily" Value="Segoe UI"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Background" Value="Transparent"/>
-        </Style>
-        <Style TargetType="ComboBox">
-            <Setter Property="FontFamily" Value="Segoe UI"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Background" Value="#FF3E3E42"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Height" Value="26"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="BorderBrush" Value="#FF555555"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ComboBox">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="20"/>
-                            </Grid.ColumnDefinitions>
-                            
-                            <Border x:Name="Border"
-                                  Grid.ColumnSpan="2"
-                                  Background="#FF3E3E42"
-                                  BorderBrush="#FF555555"
-                                  BorderThickness="1"/>
-                            
-                            <ToggleButton x:Name="ToggleButton"
-                                        Grid.ColumnSpan="2"
-                                        Focusable="False"
-                                        IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
-                                        ClickMode="Press"
-                                        Background="Transparent"
-                                        BorderThickness="0"/>
-                            
-                            <ContentPresenter x:Name="ContentSite"
-                                            Grid.Column="0"
-                                            Content="{TemplateBinding SelectionBoxItem}"
-                                            ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                            ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
-                                            VerticalAlignment="Center"
-                                            HorizontalAlignment="Left"
-                                            Margin="5,0,5,0"
-                                            IsHitTestVisible="False"/>
-                            
-                            <Path x:Name="Arrow"
-                                Grid.Column="1"
-                                Fill="White"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Data="M 0 0 L 4 4 L 8 0 Z"
-                                IsHitTestVisible="False"/>
-                            
-                            <Popup x:Name="Popup"
-                                 Placement="Bottom"
-                                 IsOpen="{TemplateBinding IsDropDownOpen}"
-                                 AllowsTransparency="True"
-                                 Focusable="False"
-                                 PopupAnimation="Slide">
-                                <Grid x:Name="DropDown"
-                                    SnapsToDevicePixels="True"
-                                    MinWidth="{TemplateBinding ActualWidth}"
-                                    MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                                    <Border x:Name="DropDownBorder"
-                                          Background="#FF3E3E42"
-                                          BorderThickness="1"
-                                          BorderBrush="#FF555555"/>
-                                    <ScrollViewer Margin="1" SnapsToDevicePixels="True">
-                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
-                                    </ScrollViewer>
-                                </Grid>
-                            </Popup>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="ItemContainerStyle">
-                <Setter.Value>
-                    <Style TargetType="ComboBoxItem">
-                        <Setter Property="Background" Value="#FF3E3E42"/>
-                        <Setter Property="Foreground" Value="White"/>
-                        <Setter Property="Padding" Value="5,3"/>
-                        <Style.Triggers>
-                            <Trigger Property="IsSelected" Value="True">
-                                <Setter Property="FontWeight" Value="Bold"/>
-                                <Setter Property="Background" Value="#FF3E3E42"/>
-                            </Trigger>
-                            <Trigger Property="IsHighlighted" Value="True">
-                                <Setter Property="Background" Value="#FF505050"/>
-                            </Trigger>
-                        </Style.Triggers>
-                    </Style>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style TargetType="TextBox">
-            <Setter Property="Background" Value="#FF3E3E42"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="BorderBrush" Value="#FF555555"/>
-            <Setter Property="FontFamily" Value="Segoe UI"/>
-            <Setter Property="FontSize" Value="11"/>
-        </Style>
-    </Window.Resources>
-    
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-        </Grid.RowDefinitions>
-        
-        <!-- Header Section -->
-        <GroupBox Grid.Row="0" Header="" Padding="12,10,12,8" BorderThickness="0" BorderBrush="#FF3E3E42" 
-                  Background="#FF2D2D30" Margin="10,6,10,6">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="44"/>
-                    <ColumnDefinition Width="44"/>
-                    <ColumnDefinition Width="44"/>
-                </Grid.ColumnDefinitions>
-                
-                <!-- Left: Title -->
-                <StackPanel Grid.Column="0" Orientation="Vertical">
-                    <TextBlock x:Name="HeaderTitle" Text="TTS Generator" FontSize="18" FontWeight="SemiBold" Foreground="White"/>
-                </StackPanel>
-                
-                <!-- Save Config Button -->
-                <StackPanel Grid.Column="1" Orientation="Vertical">
-                    <Button x:Name="SaveConfig" Content="Save" Background="#FF28A745" Foreground="White" BorderThickness="0"/>
-                </StackPanel>
-                
-                <!-- Load Config Button -->
-                <StackPanel Grid.Column="2" Orientation="Vertical">
-                    <Button x:Name="LoadConfig" Content="Load" Background="#FF0E639C" Foreground="White" BorderThickness="0"/>
-                </StackPanel>
-                
-                <!-- Reset Config Button -->
-                <StackPanel Grid.Column="3" Orientation="Vertical">
-                    <Button x:Name="ResetConfig" Content="Reset" Background="#FFDC3545" Foreground="White" BorderThickness="0"/>
-                </StackPanel>
-            </Grid>
-        </GroupBox>
-        
-        <!-- Main Content -->
-        <StackPanel Grid.Row="1">
-            <!-- Provider Selection -->
-            <GroupBox Header="Provider Selection">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    
-                    <Label Content="Provider:" Grid.Row="0" Grid.Column="0" Margin="0,4,8,0" VerticalAlignment="Center"/>
-                                    <ComboBox x:Name="ProviderSelect" Grid.Row="0" Grid.Column="1" Margin="0,4,0,0" VerticalAlignment="Center"/>
-                    <Button x:Name="Configure" Grid.Row="0" Grid.Column="2" Content="Configure" Height="26" MinWidth="92" 
-                            Margin="10,4,0,0" Background="#FF0E639C" Foreground="White" BorderThickness="0" 
-                            FontWeight="Normal" VerticalAlignment="Center"/>
-                    <Button x:Name="Connect" Grid.Row="0" Grid.Column="3" Content="Connect" Height="26" MinWidth="92" 
-                            Margin="8,4,0,0" Background="#FF28A745" Foreground="White" BorderThickness="0" 
-                            FontWeight="Normal" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="ConfigurationStatus" Grid.Row="1" Grid.Column="2" Text="Not Configured" 
-                               Foreground="#FFFFCC00" Margin="10,4,0,0" VerticalAlignment="Top" FontSize="11" 
-                               HorizontalAlignment="Center" Visibility="Visible"/>
-                    <StackPanel Grid.Row="1" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,4,0,0">
-                        <TextBlock x:Name="CredentialsStatus" Text="Not Connected" Foreground="#FFFF6B6B" Margin="0,0,12,0" 
-                                   VerticalAlignment="Center" FontSize="11"/>
-                    </StackPanel>
-                </Grid>
-            </GroupBox>
-            
-            <!-- Voice Selection -->
-            <GroupBox Header="Voice Selection" Margin="10,5">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>   <!-- Voice label -->
-                                        <ColumnDefinition Width="*"/>      <!-- Voice combo -->
-                                        
-                                        <ColumnDefinition Width="Auto"/>   <!-- Language label -->
-                                        <ColumnDefinition Width="180"/>    <!-- Language combo -->
-                                        
-                                        <ColumnDefinition Width="Auto"/>   <!-- Format label -->
-                                        <ColumnDefinition Width="180"/>    <!-- Format combo -->
-                                        
-                                        <ColumnDefinition Width="Auto"/>   <!-- Quality label -->
-                                        <ColumnDefinition Width="120"/>    <!-- Quality combo -->
-                                        
-                                        <ColumnDefinition Width="Auto"/>   <!-- Advanced button -->
-                    </Grid.ColumnDefinitions>
-                    
-                                    <!-- Dynamic voice options will be rendered here after provider connection -->
-                                    <StackPanel x:Name="VoiceOptionsPanel" Grid.ColumnSpan="9" Orientation="Horizontal" Margin="0,0,0,0"/>
-                </Grid>
-            </GroupBox>
-            
-            <!-- Input & Output -->
-            <GroupBox Header="Input &amp; Output" Margin="10,5">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="50"/> <!-- Left Labels -->
-                        <ColumnDefinition Width="570"/> <!-- Paths -->
-                        <ColumnDefinition Width="32"/> <!-- Browse Buttons -->
-                        <ColumnDefinition Width="70"/> <!-- Checkboxes -->
-                        <ColumnDefinition Width="95"/> <!-- Far right Button -->
-                    </Grid.ColumnDefinitions>
-                    
-                    <Label Content="File:" Grid.Row="0" Grid.Column="0" Margin="0,4,12,0" VerticalAlignment="Center"/>
-                    <TextBox x:Name="InputFile" Grid.Row="0" Grid.Column="1" Height="26" Margin="0,4,0,0" 
-                             Background="#FF3E3E42" Foreground="White" BorderThickness="1" BorderBrush="#FF555555"
-                             VerticalContentAlignment="Center" Padding="5,0"/>
-                    <Button Grid.Row="0" Grid.Column="2" x:Name="BrowseInputButton" Content="..." Width="28" Height="26" 
-                            Padding="0" FontSize="16" Background="#FF3E3E42" Foreground="White" BorderThickness="1"
-                            BorderBrush="#FF555555" Margin="6,4,0,0" VerticalAlignment="Center"/>
-                                    <CheckBox x:Name="BulkMode" Grid.Row="0" Grid.Column="3" VerticalAlignment="Center" Margin="5,4,5,0" Foreground="White" Width="70">
-                                            <TextBlock Text="Bulk Mode" TextWrapping="Wrap" />
-                                    </CheckBox>
-                    <Button x:Name="ImportCSV" Grid.Row="0" Grid.Column="4" Content="Import CSV" Height="26" 
-                            Margin="0,4,0,0" Background="#FF0E639C" Foreground="White" BorderThickness="0" 
-                            VerticalAlignment="Center"/>
-                    
-                    <Label Content="Output:" Grid.Row="1" Grid.Column="0" Margin="0,4,12,0" VerticalAlignment="Center"/>
-                    <TextBox x:Name="OutputFile" Grid.Row="1" Grid.Column="1" Height="26" Margin="0,4,0,0" 
-                             Background="#FF3E3E42" Foreground="White" BorderThickness="1" BorderBrush="#FF555555"
-                             VerticalContentAlignment="Center" Padding="5,0"/>
-                    <Button Grid.Row="1" Grid.Column="2" x:Name="BrowseOutputButton" Content="..." Width="28" Height="26" 
-                            Padding="0" FontSize="16" Background="#FF3E3E42" Foreground="White" BorderThickness="1"
-                            BorderBrush="#FF555555" Margin="6,4,0,0" VerticalAlignment="Center"/>
-                    <Label Content="File Type:" Grid.Row="1" Grid.Column="3" Margin="5,4,12,0" VerticalAlignment="Center"/>
-                    <ComboBox x:Name="FileTypeSelect" Grid.Row="1" Grid.Column="4" Height="26" Margin="0,4,0,0" 
-                              VerticalContentAlignment="Center" Width="95">
-                        <ComboBoxItem Content="MP3"/>
-                    </ComboBox>
-                    
-                    <Label Content="Text:" Grid.Row="2" Grid.Column="0" Margin="0,8,12,0" VerticalAlignment="Top"/>
-                    <TextBox x:Name="TextInput" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="4" Height="80" 
-                             Margin="0,8,0,0" Background="#FF3E3E42" Foreground="White" BorderThickness="1" 
-                             BorderBrush="#FF555555" Padding="5" TextWrapping="Wrap" AcceptsReturn="True" 
-                             VerticalScrollBarVisibility="Auto" Text="Enter your text here for single mode processing..."/>
-                </Grid>
-            </GroupBox>
-            
-            <!-- Ready -->
-            <GroupBox Header="Ready" Margin="10,5">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    
-                    <Button x:Name="GenerateSpeech" Grid.Column="0" Height="32" MinWidth="240" Margin="20,0,20,0" 
-                            Background="#FF007ACC" Foreground="White" BorderThickness="0" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                            <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="14" Text="&#xE768;" Margin="0,0,8,0" 
-                                       VerticalAlignment="Center"/>
-                            <TextBlock Text="Generate Speech" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                </Grid>
-            </GroupBox>
-            
-            <!-- Progress -->
-            <GroupBox Header="Progress" Margin="10,5">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    
-                    <ProgressBar x:Name="ProgressBar" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Height="10" 
-                                 Minimum="0" Maximum="100" Value="0" Margin="0,0,0,6" Background="#FF3E3E42" 
-                                 BorderThickness="0"/>
-                    <TextBlock x:Name="ProgressStatus" Grid.Row="1" Grid.Column="0" 
-                               Text="Ready - Select provider and configure settings to begin" Foreground="#FFDDDDDD" 
-                               FontSize="11" VerticalAlignment="Center"/>
-                    <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" 
-                                VerticalAlignment="Center">
-                        <TextBlock x:Name="APIStatus" Text="API: Not Tested" Foreground="#FFFF6B6B" FontSize="11" 
-                                   VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Grid>
-            </GroupBox>
-            
-            <!-- Activity Log -->
-            <GroupBox Header="Activity Log" Margin="10,8,10,10">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    
-                    <TextBox x:Name="LogOutput" Grid.Row="0" Height="120" FontSize="10" FontFamily="Consolas" 
-                             IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" 
-                             Background="#FF0C0C0C" Foreground="#FFDCDCDC" BorderThickness="0" Padding="5" 
-                             TextWrapping="Wrap"/>
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,4,0,0">
-                        <Button x:Name="ClearLog" Width="85" Height="26" Content="Clear Log" Background="#FF3E3E42" 
-                                Foreground="White" BorderThickness="0" Margin="0,0,5,0"/>
-                        <Button x:Name="ExportLog" Width="85" Height="26" Content="Export Log" Background="#FF3E3E42" 
-                                Foreground="White" BorderThickness="0"/>
-                    </StackPanel>
-                </Grid>
-            </GroupBox>
-        </StackPanel>
-    </Grid>
-</Window>
-"@
-        
-        GUI([string]$profile = "Default") {
-                $this.CurrentProfile = $profile
-                $this.AutoSaveEnabled = $true
-                $this.Window = $null
-                $this.ConfigManager = $null
-                $this.AutoSaveTimer = $null
-                
-                # Automatically initialise the modern GUI
-                $this.initialiseModernGUI($profile, $null)
-        }
-        
-        [object]initialiseModernGUI($Profile = "Default", $ConfigurationManager = $null) {
-                $this.CurrentProfile = $Profile
-                $this.ConfigManager = $ConfigurationManager
-                $this.WriteSafeLog("Creating Modern GUI with profile: $Profile", "INFO")
-                
-                # Verify WPF availability before proceeding
-                $wpfAvailable = $false
-                try {
-                        # Ensure PresentationFramework.dll is loaded
-                        Add-Type -AssemblyName PresentationFramework -ErrorAction Stop
-                        
-                        # Try to access the key WPF types directly
-                        $null = [System.Windows.Markup.XamlReader]
-                        $null = [System.Windows.Window]
-                        $null = [System.Windows.Visibility]
-                        $null = [System.Windows.WindowState]
-                        
-                        $wpfAvailable = $true
-                        $this.WriteSafeLog("DEBUG: WPF types verified and available", "DEBUG")
-                } catch {
-                        $this.WriteSafeLog("ERROR: PresentationFramework assembly could not be loaded or WPF types unavailable: $($_.Exception.Message)", "ERROR")
-                }
-                
-                if (-not $wpfAvailable) {
-                        $this.WriteSafeLog("ERROR: WPF not available in this environment. GUI will not be shown. Please run in Windows PowerShell with .NET Framework.", "ERROR")
-                        return $null
-                }
-                
-                try {
-                        # Load optional assemblies for GUI functionality
-                        [void][System.Reflection.Assembly]::LoadWithPartialName("System.Windows.Forms")
-                        [void][System.Reflection.Assembly]::LoadWithPartialName("System.Drawing")
-                        
-                        $this.WriteSafeLog("DEBUG: About to call ConvertXAMLtoWindow with XAML length: $($this.XAML.Length)", "DEBUG")
-
-                        # Create the window if it does not exist or is not a WPF window
-                        if ($null -eq $this.Window -or $this.Window.GetType().FullName -ne 'System.Windows.Window') {
-                                $this.Window = $this.ConvertXAMLtoWindow($this.XAML)
-                                $this.WriteSafeLog("DEBUG: ConvertXAMLtoWindow returned: $($this.Window -ne $null)", "DEBUG")
-                        }
-
-                        # Validate the window and handle failures
-                        if ($null -eq $this.Window -or $this.Window.GetType().FullName -ne 'System.Windows.Window') {
-                                $this.WriteSafeLog("ERROR: Failed to create GUI window from XAML.", "ERROR")
-                                return $null
-                        }
-
-                        # Set the window title with version
-                        $this.Window.Title = "TextToSpeech Generator $($this.Version)"
-
-                        # Update header title with version
-                        if ($this.Window.HeaderTitle) {
-                                $this.Window.HeaderTitle.Text = "TextToSpeech Generator $($this.Version)"
-                        }
-
-                        # initialise Voice Selection to empty state (before wiring events)
-                        $this.ClearVoiceOptions()
-
-                        # Wire up event handlers
-                        $this.WireEventHandlers()
-
-                        # Set global window reference for external logging modules
-                        $global:window = $this.Window
-
-                        # Populate provider dropdown if necessary
-                        if ($this.Window.ProviderSelect) {
-                                $providerCount = $this.Window.ProviderSelect.Items.Count
-                                $this.WriteSafeLog("ProviderSelect has $providerCount items", "INFO")
-                                if ($providerCount -eq 0) {
-                                        $this.WriteSafeLog("ProviderSelect dropdown is empty! Adding providers manually...", "DEBUG")
-                                        $this.PopulateProviderDropdown()
-                                } else {
-                                        $this.WriteSafeLog("ProviderSelect items loaded from XAML successfully", "INFO")
-                                }
-                        } else {
-                                $this.WriteSafeLog("ProviderSelect control not found in window!", "ERROR")
-                        }
-
-                        # If the window is already visible, hide it before showing to avoid errors
-                        if ($this.Window.Visibility -eq [System.Windows.Visibility]::Visible) {
-                                $this.WriteSafeLog("Window is already visible. Hiding before ShowDialog to avoid error.", "WARNING")
-                                $this.Window.Hide()
-                        }
-                        
-                        # Show the window (load it if not loaded)
-                        $this.WriteSafeLog("DEBUG: Showing window via ShowDialog", "DEBUG")
-                        $null = $this.Window.ShowDialog()
-
-                        $this.WriteSafeLog("Modern GUI initialised successfully", "INFO")
-                        # Auto-load configuration if it exists
-                        $this.AutoLoadConfiguration()
-                        return $this.Window
-                } catch {
-                        $this.WriteSafeLog("ERROR: Exception during GUI initialisation: $($_.Exception.Message)", "ERROR")
-                        return $null
-                }
-        }
-
-        [void]InvokeAutoSaveConfiguration() {
-                # ... Auto-save logic ...
-        }
-        
-        [void]AutoLoadConfiguration() {
-                <#
-                .SYNOPSIS
-                        Automatically loads saved configuration on startup
-                #>
-                try {
-                        $configPath = Join-Path $PSScriptRoot "..\config.json"
-                        
-                        if (-not (Test-Path $configPath)) {
-                                $this.WriteSafeLog("No saved configuration found - starting with defaults", "INFO")
-                                return
-                        }
-                        
-                        $this.WriteSafeLog("Auto-loading configuration from: $configPath", "INFO")
-                        
-                        # Load configuration from JSON file
-                        $config = Get-Content $configPath -Raw | ConvertFrom-Json
-                        
-                        # Apply to GUI fields
-                        if ($config.Provider) {
-                                                foreach ($item in $this.Window.ProviderSelect.Items) {
-                                                        if ($item.Content -eq $config.Provider) {
-                                                                $this.Window.ProviderSelect.SelectedItem = $item
-                                                                $this.WriteSafeLog("Auto-loaded provider: $($config.Provider)", "DEBUG")
-                                                                break
-                                                        }
-                                                }
-                        }
-                        # Voice, Language, Format, Quality controls are now dynamic; selection will be handled after provider connection
-                        
-                        # Load provider-specific configurations into provider instances
-                        if ($config.ProviderConfigurations -and $config.Provider) {
-                                $providerConfig = $config.ProviderConfigurations.($config.Provider)
-                                if ($providerConfig) {
-                                        $providerInstance = Get-TTSProvider -ProviderName $config.Provider
-                                        if ($providerInstance) {
-                                                # Convert PSCustomObject to hashtable
-                                                $configHash = @{}
-                                                $providerConfig.PSObject.Properties | ForEach-Object {
-                                                        $configHash[$_.Name] = $_.Value
-                                                }
-                                                $providerInstance.Configuration = $configHash
-                                                $this.WriteSafeLog("Auto-loaded configuration for provider: $($config.Provider)", "INFO")
-                                        }
-                                }
-                        }
-                        
-                } catch {
-                        $this.WriteSafeLog("Failed to auto-load configuration: $($($_.Exception).Message)", "WARNING")
-                }
-        }
-        
-        [void]ShowProviderConfigurationDialog($Provider) {
-                <#
-                .SYNOPSIS
-                        Shows provider-specific configuration Dialogue
-                .DESCRIPTION
-                        Calls the provider's ShowConfigurationDialog method
-                #>
-                
-                try {
-                        # Get provider instance
-                        $providerInstance = Get-TTSProvider -ProviderName $Provider
-                        
-                        if (-not $providerInstance) {
-                                $this.WriteSafeLog("Provider instance not found for $Provider", "ERROR")
-                                [System.Windows.MessageBox]::Show(
-                                        "Provider not found. Please ensure the provider module is loaded.",
-                                        "Configuration Error",
-                                        [System.Windows.MessageBoxButton]::OK,
-                                        [System.Windows.MessageBoxImage]::Error
-                                )
-                                return
-                        }
-                        
-                        # Check if provider has ShowConfigurationDialog method
-                        if (-not ($providerInstance.PSObject.Methods.Name -contains 'ShowConfigurationDialog')) {
-                                $this.WriteSafeLog("Configuration not yet implemented for $Provider", "WARNING")
-                                [System.Windows.MessageBox]::Show(
-                                        "Configuration Dialogue is not yet implemented for $Provider",
-                                        "Configuration",
-                                        [System.Windows.MessageBoxButton]::OK,
-                                        [System.Windows.MessageBoxImage]::Information
-                                )
-                                return
-                        }
-                        
-                        # Get current configuration - first try provider instance, then load from config.json
-                        $currentConfig = @{}
-                        $this.WriteSafeLog("Getting configuration for provider: $Provider", "INFO")
-                        if ($providerInstance.Configuration -and $providerInstance.Configuration.Count -gt 0) {
-                                $currentConfig = $providerInstance.Configuration
-                                $this.WriteSafeLog("Using configuration from provider instance ($($currentConfig.Count) keys)", "INFO")
-                        } else {
-                                # Load from config.json if provider instance doesn't have config
-                                try {
-                                        $configPath = Join-Path $PSScriptRoot "..\config.json"
-                                        if (Test-Path $configPath) {
-                                                $savedConfig = Get-Content $configPath -Raw | ConvertFrom-Json
-                                                $this.WriteSafeLog("Loaded config.json, checking for ProviderConfigurations.$Provider", "INFO")
-                                                
-                                                # Debug: List all provider names in config
-                                                if ($savedConfig.ProviderConfigurations) {
-                                                        $availableProviders = $savedConfig.ProviderConfigurations.PSObject.Properties.Name -join ', '
-                                                        $this.WriteSafeLog("Available providers in config: $availableProviders", "INFO")
-                                                }
-                                                
-                                                if ($savedConfig.ProviderConfigurations -and $savedConfig.ProviderConfigurations.$Provider) {
-                                                        # Convert PSCustomObject to hashtable
-                                                        $providerConfig = $savedConfig.ProviderConfigurations.$Provider
-                                                        $providerConfig.PSObject.Properties | ForEach-Object {
-                                                                $currentConfig[$_.Name] = $_.Value
-                                                        }
-                                                        $this.WriteSafeLog("Loaded saved configuration for $Provider from config.json - Keys: $($currentConfig.Keys -join ', ')", "INFO")
-                                                } else {
-                                                        $this.WriteSafeLog("No saved configuration found for $Provider in config.json", "INFO")
-                                                }
-                                        }
-                                } catch {
-                                        $this.WriteSafeLog("Failed to load saved config for $Provider`: $($($_.Exception).Message)", "WARNING")
-                                }
-                        }
-                        
-                        # Call provider's configuration Dialogue
-                        $this.WriteSafeLog("Opening configuration Dialogue for $Provider", "INFO")
-                        $this.WriteSafeLog("CurrentConfig for $Provider has $($currentConfig.Count) keys: $($currentConfig.Keys -join ', ')", "INFO")
-                        $result = $providerInstance.ShowConfigurationDialog($currentConfig)
-                        
-                                # Update GUI if configuration was saved
-                                if ($result -and $result.Success) {
-                                        # Update provider instance configuration with all returned fields
-                                        $providerInstance.Configuration = @{}
-                                        foreach ($key in $result.Keys) {
-                                                if ($key -ne 'Success') {
-                                                        $providerInstance.Configuration[$key] = $result[$key]
-                                                }
-                                        }
-                                        $this.WriteSafeLog("Provider configuration updated in instance for $Provider - Keys: $($providerInstance.Configuration.Keys -join ', ')", "INFO")
-                                        $this.WriteSafeLog("Provider configuration values - ApiKey length: $($providerInstance.Configuration.ApiKey.Length)", "INFO")
-                                        
-                                        # Hide the "Not Configured" warning label since we now have configuration
-                                        if ($this.Window.ConfigurationStatus) {
-                                                $this.Window.ConfigurationStatus.Visibility = [System.Windows.Visibility]::Collapsed
-                                        }
-                                        
-                                        $this.WriteSafeLog("Configuration saved for $Provider", "INFO")
-                                }               } catch {
-                        $this.WriteSafeLog("Error showing configuration Dialogue for $Provider`: $($($_.Exception).Message)", "ERROR")
-                        [System.Windows.MessageBox]::Show(
-                                "Error opening configuration Dialogue:`n$($_.Exception.Message)",
-                                "Configuration Error",
-                                [System.Windows.MessageBoxButton]::OK,
-                                [System.Windows.MessageBoxImage]::Error
-                        )
-                }
-        }
-        
-        [void]StartDelayedAutoSave() {
-                # ... Delayed auto-save logic ...
-        }
-        
-        [void]TestProviderConnection($Provider) {
-                # ... Test provider connection logic ...
-        }
-        
-        [void]UpdateAPIStatus($SetupStatus, $SetupColor = "#FFFF0000", $ConnectStatus = $null, $ConnectColor = "#FFDDDDDD", $SetupWindow = $null, $Provider = $null) {
-                # ... Update API status logic ...
-        }
-        
-        [void]UpdateVoiceOptions($Provider) {
-                # Remove all hard-coded clearing and population of voice option controls
-                # Instead, dynamically create and populate controls strictly from provider response
-                # Hide or disable controls for unsupported options
-                
-                # Remove all items from the voice options panel
-                $voicePanel = $this.Window.FindName('VoiceOptionsPanel')
-                if ($null -eq $voicePanel) {
-                        $this.WriteSafeLog('VoiceOptionsPanel not found in window', 'ERROR')
-                        return
-                }
-                $voicePanel.Children.Clear()
-                
-                # Get provider instance
-                $providerInstance = Get-TTSProvider -ProviderName $Provider
-                if (-not $providerInstance) {
-                        $this.WriteSafeLog("Provider instance not found for $Provider", "ERROR")
-                        return
-                }
-                
-                # Get dynamic voice options from provider class
-                $voiceOptions = $null
-                if ($providerInstance.PSObject.Methods.Name -contains 'GetVoiceOptions') {
-                        $voiceOptions = $providerInstance.GetVoiceOptions()
-                } elseif ($providerInstance.PSObject.Methods.Name -contains 'GetAvailableVoices') {
-                        $voiceOptions = @{ Voices = $providerInstance.GetAvailableVoices() }
-                } else {
-                        $this.WriteSafeLog("Provider $Provider does not implement GetVoiceOptions or GetAvailableVoices", "WARNING")
-                        return
-                }
-                
-                # Dynamically create controls for each option returned by provider
-                foreach ($key in $voiceOptions.Keys) {
-                        if ($key -eq 'Defaults' -or $key -eq 'SupportsAdvanced') { continue }
-                        $values = $voiceOptions[$key]
-                        if ($null -eq $values) { continue }
-                        if ($values -is [System.Collections.IEnumerable]) {
-                                $array = @($values)
-                                if ($array.Count -eq 0) { continue }
-                        }
-                        
-                        # Create label
-                        $label = New-Object System.Windows.Controls.Label
-                        $label.Content = $key
-                        $voicePanel.Children.Add($label)
-                        
-                        # Create ComboBox for array options
-                        if ($values -is [System.Collections.IEnumerable] -and @($values).Count -gt 0) {
-                                $combo = New-Object System.Windows.Controls.ComboBox
-                                foreach ($val in $values) {
-                                        $item = New-Object System.Windows.Controls.ComboBoxItem
-                                        $item.Content = $val
-                                        if ($voiceOptions.Defaults[$key] -and $val -eq $voiceOptions.Defaults[$key]) {
-                                                $item.IsSelected = $true
-                                        }
-                                        $combo.Items.Add($item) | Out-Null
-                                }
-                                $voicePanel.Children.Add($combo)
-                        } elseif ($values -is [bool]) {
-                                # Create CheckBox for boolean options
-                                $check = New-Object System.Windows.Controls.CheckBox
-                                $check.Content = $key
-                                $check.IsChecked = $values
-                                $voicePanel.Children.Add($check)
-                        } elseif ($values -is [int] -or $values -is [double]) {
-                                # Create Slider for numeric options
-                                $slider = New-Object System.Windows.Controls.Slider
-                                $slider.Minimum = 0
-                                $slider.Maximum = 100
-                                $slider.Value = $values
-                                $voicePanel.Children.Add($slider)
-                        }
-                }
-                
-                # Enable/disable Advanced button based on provider support
-                if ($this.Window.AdvancedVoice) {
-                        $this.Window.AdvancedVoice.IsEnabled = $voiceOptions.SupportsAdvanced
-                }
-                
-                $this.WriteSafeLog("Voice options updated for provider: $Provider", "INFO")
-        }
-        
-        [void]ClearVoiceOptions() {
-                # Clear all dynamic voice option controls from the panel
-                $voicePanel = $this.Window.FindName('VoiceOptionsPanel')
-                if ($null -ne $voicePanel) {
-                        $voicePanel.Children.Clear()
-                }
-                if ($this.Window.AdvancedVoice) {
-                        $this.Window.AdvancedVoice.IsEnabled = $false
-                }
-                $this.WriteSafeLog("Voice options cleared - waiting for provider selection", "INFO")
-        }
-        
-        [void]PopulateProviderDropdown() {
-                <#
-                .SYNOPSIS
-                Manually populates the Provider dropdown if XAML items didn't load
-                #>
-                $this.WriteSafeLog("Populating provider dropdown manually", "INFO")
-                
-                # Error handling for missing provider functions in dropdown population
-                if (Get-Command Get-AvailableProviders -ErrorAction SilentlyContinue) {
-                        $providerTable = Get-AvailableProviders
-                        if (-not $providerTable) {
-                                $this.WriteSafeLog("No providers returned from Get-AvailableProviders", "WARNING")
-                                return
-                        }
-                        $sortedProviders = $providerTable | Where-Object { $_.Status -eq 'Loaded' } | Sort-Object DisplayName
-                        $this.Window.ProviderSelect.Items.Clear()
-                        $defaultItem = New-Object System.Windows.Controls.ComboBoxItem
-                        $defaultItem.Content = "– Select a provider –"
-                        $defaultItem.Tag = $null
-                        $this.Window.ProviderSelect.Items.Add($defaultItem) | Out-Null
-                        foreach ($provider in $sortedProviders) {
-                                $hasInfo = $true
-                                try {
-                                        if (-not (Get-Command Get-TTSProviderInfo -Module $provider.Name -ErrorAction SilentlyContinue)) {
-                                                $hasInfo = $false
-                                        }
-                                } catch { $hasInfo = $false }
-                                if ($hasInfo) {
-                                        $item = New-Object System.Windows.Controls.ComboBoxItem
-                                        $item.Content = $provider.DisplayName
-                                        $item.Tag     = $provider.Name
-                                        $this.Window.ProviderSelect.Items.Add($item) | Out-Null
-                                } else {
-                                        $this.WriteSafeLog("Provider module '$($provider.Name)' missing Get-TTSProviderInfo function. Skipping from dropdown.", "WARNING")
-                                }
-                        }
-                        $this.WriteSafeLog("Provider dropdown populated with $($this.Window.ProviderSelect.Items.Count) items (including default)", "INFO")
-                        # Do not auto-select first provider; leave default selected
-                        $this.Window.ProviderSelect.SelectedIndex = 0
-                } else {
-                        $this.WriteSafeLog("Get-AvailableProviders function not found. Provider dropdown not populated.", "ERROR")
-                }
-                
-                # Usability tweak: remember last used provider from config.json
-                try {
-                    $configPath = Join-Path $PSScriptRoot "..\config.json"
-                    if (Test-Path $configPath) {
-                        $savedConfig = Get-Content $configPath -Raw | ConvertFrom-Json
-                        if ($savedConfig.Provider) {
-                            foreach ($item in $this.Window.ProviderSelect.Items) {
-                                if ($item.Tag -eq $savedConfig.Provider) {
-                                    $this.Window.ProviderSelect.SelectedItem = $item
-                                    $this.WriteSafeLog("Restored last used provider: $($item.Content)", "INFO")
-                                    break
-                                }
-                            }
-                        }
-                    }
-                } catch {
-                    $this.WriteSafeLog("Failed to restore last used provider: $($_.Exception.Message)", "WARNING")
-                }
-        }
-        
-        [void]WireEventHandlers() {
-                # Add Cancel button event handler and cancellation flag for bulk operations
-                $script:BulkCancelFlag = $null
-                if ($this.Window.CancelBulk) {
-                        $this.Window.CancelBulk.add_Click({
-                                if ($script:BulkCancelFlag) {
-                                        $script:BulkCancelFlag.Cancelled = $true
-                                        $gui.WriteSafeLog("Bulk operation cancelled by user.", "WARNING")
-                                }
-                        }.GetNewClosure())
-                }
-                # Capture $this for use in closures
-                $gui = $this
-                
-                # Provider selection changed event
-                $this.Window.ProviderSelect.add_SelectionChanged({
-                    $providerItem = $gui.Window.ProviderSelect.SelectedItem
-                    $selectedProvider = $providerItem.Tag
-                    $displayName = $providerItem.Content
-                    if ($selectedProvider) {
-                        $gui.WriteSafeLog("Provider selected: $displayName", "INFO")
-                        # Re-enable voice controls
-                        # Voice, Language, Format, Quality controls are now dynamic; enablement handled via VoiceOptionsPanel
-                        # Reset credentials status when provider changes
-                        if ($gui.Window.CredentialsStatus) {
-                            $this.Window.ResetConfig.add_Click({
-                                $result = [System.Windows.MessageBox]::Show(
-                                    "Are you sure you want to reset all configuration to defaults?`nThis will clear all current settings.",
-                                    "Reset Configuration",
-                                    [System.Windows.MessageBoxButton]::YesNo,
-                                    [System.Windows.MessageBoxImage]::Question
-                                )
-                                if ($result -eq [System.Windows.MessageBoxResult]::Yes) {
-                                    try {
-                                        # Reset provider selection
-                                        $gui.Window.ProviderSelect.SelectedIndex = -1
-                                        # Clear dynamic voice options
-                                        $voicePanel = $gui.Window.FindName('VoiceOptionsPanel')
-                                        if ($null -ne $voicePanel) {
-                                            $voicePanel.Children.Clear()
-                                        }
-                                        # Clear provider configurations
-                                        $providers = Get-AvailableTTSProviders
-                                        if ($providers) {
-                                            foreach ($providerName in $providers) {
-                                                $providerInstance = Get-TTSProvider -ProviderName $providerName
-                                                if ($providerInstance -and $providerInstance.Configuration) {
-                                                    $providerInstance.Configuration = @{}
-                                                }
-                                            }
-                                        }
-                                        # Clear activity log
-                                        if ($gui.Window.LogOutput) {
-                                            $gui.Window.LogOutput.Text = ""
-                                        }
-                                        $gui.WriteSafeLog("Configuration reset to defaults", "INFO")
-                                        [System.Windows.MessageBox]::Show(
-                                            "Configuration has been reset to defaults.",
-                                            "Reset Complete",
-                                            [System.Windows.MessageBoxButton]::OK,
-                                            [System.Windows.MessageBoxImage]::Information
-                                        )
-                                    } catch {
-                                        $gui.WriteSafeLog("Failed to reset configuration: $($($_.Exception).Message)", "ERROR")
-                                        [System.Windows.MessageBox]::Show(
-                                            "Failed to reset configuration:`n$($_.Exception.Message)",
-                                            "Reset Error",
-                                            [System.Windows.MessageBoxButton]::OK,
-                                            [System.Windows.MessageBoxImage]::Error
-                                        )
-                                    }
-                                }
-                            }.GetNewClosure())
-                        }
-                    }
-                }.GetNewClosure())
-
-                # Connect button event
-                if ($this.Window.Connect) {
-                        $this.Window.Connect.add_Click({
-                                $providerItem = $gui.Window.ProviderSelect.SelectedItem
-                                $internalName = if ($providerItem) { $providerItem.Tag } else { $null }
-                                $displayName = if ($providerItem) { $providerItem.Content } else { "(none)" }
-                                if ($internalName) {
-                                        $gui.WriteSafeLog("Testing connection for provider: $displayName", "INFO")
-                                        # Get provider instance
-                                        $providerInstance = Get-TTSProvider -ProviderName $internalName
-                                        if ($providerInstance) {
-                                                # Get configuration - first from provider instance, then from config.json
-                                                $config = @{}
-                                                if ($providerInstance.Configuration -and $providerInstance.Configuration.Count -gt 0) {
-                                                        $config = $providerInstance.Configuration
-                                                } else {
-                                                        # Load from config.json if provider instance doesn't have config
-                                                        try {
-                                                                $configPath = Join-Path $PSScriptRoot "..\config.json"
-                                                                if (Test-Path $configPath) {
-                                                                        $savedConfig = Get-Content $configPath -Raw | ConvertFrom-Json
-                                                                        if ($savedConfig.ProviderConfigurations -and $savedConfig.ProviderConfigurations.$internalName) {
-                                                                                # Convert PSCustomObject to hashtable
-                                                                                $providerConfig = $savedConfig.ProviderConfigurations.$internalName
-                                                                                $providerConfig.PSObject.Properties | ForEach-Object {
-                                                                                        $config[$_.Name] = $_.Value
-                                                                                }
-                                                                                $gui.WriteSafeLog("Loaded configuration for $displayName from config.json for connection test", "DEBUG")
-                                                                                # Also update provider instance for future use
-                                                                                $providerInstance.Configuration = $config
-                                                                        }
-                                                                }
-                                                        } catch {
-                                                                $gui.WriteSafeLog("Failed to load config for $displayName`: $($_.Exception.Message)", "WARNING")
-                                                        }
-                                                }
-                                                # Only test if we have configuration
-                                                if ($config.Count -gt 0) {
-                                                        # Validate configuration dynamically using provider instance
-                                                        $isValid = $false
-                                                        $statusMessage = ""
-                                                        try {
-                                                            if ($providerInstance.PSObject.Methods.Name -contains "TestCredentials") {
-                                                                    $isValid = $providerInstance.TestCredentials($config)
-                                                                    $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                            } elseif (Get-Command "Test-$internalName`Credentials" -ErrorAction SilentlyContinue) {
-                                                                    # Fallback for legacy providers
-                                                                    $testFunc = "Test-$internalName`Credentials"
-                                                                    $isValid = & $testFunc -Config $config
-                                                                    $statusMessage = if ($isValid) { "✓ Connected" } else { "✗ Failed" }
-                                                            } else {
-                                                                    $statusMessage = "⚠ Not Configured"
-                                                                    $gui.WriteSafeLog("Connection test not implemented for $displayName", "WARNING")
-                                                            }
-                                                        } catch {
-                                                            $gui.WriteSafeLog("Error testing credentials for $displayName: $($_.Exception.Message)", "ERROR")
-                                                            $statusMessage = "✗ Error"
-                                                        }
-                                                        if ($gui.Window.CredentialsStatus) {
-                                                                $gui.Window.CredentialsStatus.Text = $statusMessage
-                                                                $gui.Window.CredentialsStatus.Foreground = if ($isValid) { "#FF28A745" } else { "#FFFF6B6B" }
-                                                        }
-                                                        $gui.WriteSafeLog("Connection test result for $displayName : $statusMessage", "INFO")
-                                                        # Populate voice options only after successful connection
-                                                        if ($isValid) {
-                                                                $gui.UpdateVoiceOptions($internalName)
-                                                        }
-                                                } else {
-                                                        $gui.WriteSafeLog("No configuration found for $displayName", "WARNING")
-                                                        if ($gui.Window.CredentialsStatus) {
-                                                                $gui.Window.CredentialsStatus.Text = "⚠ Not Configured"
-                                                                $gui.Window.CredentialsStatus.Foreground = "#FFFF6B6B"
-                                                        }
-                                                        [System.Windows.MessageBox]::Show(
-                                                                "Please configure $displayName credentials first using the Configure button",
-                                                                "Connection",
-                                                                [System.Windows.MessageBoxButton]::OK,
-                                                                [System.Windows.MessageBoxImage]::Warning
-                                                        )
-                                                }
-                                        } else {
-                                                $gui.WriteSafeLog("Provider instance not found for $displayName", "ERROR")
-                                        }
-                                } else {
-                                        $gui.WriteSafeLog("No provider selected for connection", "WARNING")
-                                        [System.Windows.MessageBox]::Show(
-                                                "Please select a TTS provider first",
-                                                "Connection",
-                                                [System.Windows.MessageBoxButton]::OK,
-                                                [System.Windows.MessageBoxImage]::Warning
-                                        )
-                                }
-                        }.GetNewClosure())
-                }
-
-                # Advanced button event
-                if ($this.Window.AdvancedVoice) {
-                        $this.Window.AdvancedVoice.add_Click({
-                                $providerItem = $gui.Window.ProviderSelect.SelectedItem
-                                $internalName = if ($providerItem) { $providerItem.Tag } else { $null }
-                                $displayName = if ($providerItem) { $providerItem.Content } else { "(none)" }
-                                if ($internalName) {
-                                        $gui.WriteSafeLog("Opening advanced settings for provider: $displayName", "INFO")
-                                        # Call advanced settings function
-                                        if (Get-Command Show-AdvancedVoiceSettings -ErrorAction SilentlyContinue) {
-                                                Show-AdvancedVoiceSettings -Provider $internalName
-                                        } else {
-                                                $gui.WriteSafeLog("Show-AdvancedVoiceSettings function not found", "WARNING")
-                                                [System.Windows.MessageBox]::Show(
-                                                        "Advanced settings are not yet implemented for $displayName",
-                                                        "Advanced Settings",
-                                                        [System.Windows.MessageBoxButton]::OK,
-                                                        [System.Windows.MessageBoxImage]::Information
-                                                )
-                                        }
-                                }
-                        }.GetNewClosure())
-                }
-                
-                # Clear Log button event
-                if ($this.Window.ClearLog) {
-                        $this.Window.ClearLog.add_Click({
-                                $gui.Window.LogOutput.Text = ""
-                                $gui.WriteSafeLog("Activity log cleared by user", "INFO")
-                        }.GetNewClosure())
-                }
-                
-                # Export Log button event
-                if ($this.Window.ExportLog) {
-                        $this.Window.ExportLog.add_Click({
-                                try {
-                                        $saveDialog = New-Object Microsoft.Win32.SaveFileDialog
-                                        $saveDialog.Filter = "Log files (*.log)|*.log|Text files (*.txt)|*.txt|All files (*.*)|*.*"
-                                        $saveDialog.FileName = "ActivityLog_$(Get-Date -Format 'yyyyMMdd_HHmmss').log"
-                                        $saveDialog.Title = "Export Activity Log"
-                                        
-                                        if ($saveDialog.ShowDialog()) {
-                                                $gui.Window.LogOutput.Text | Out-File -FilePath $saveDialog.FileName -Encoding UTF8
-                                                $gui.WriteSafeLog("Activity log exported to: $($saveDialog.FileName)", "INFO")
-                                                [System.Windows.MessageBox]::Show(
-                                                        "Log exported successfully to:`n$($saveDialog.FileName)",
-                                                        "Export Complete",
-                                                        [System.Windows.MessageBoxButton]::OK,
-                                                        [System.Windows.MessageBoxImage]::Information
-                                                )
-                                        }
-                                } catch {
-                                        $gui.WriteSafeLog("Failed to export log: $($($_.Exception).Message)", "ERROR")
-                                        [System.Windows.MessageBox]::Show(
-                                                "Failed to export log:`n$($_.Exception.Message)",
-                                                "Export Error",
-                                                [System.Windows.MessageBoxButton]::OK,
-                                                [System.Windows.MessageBoxImage]::Error
-                                        )
-                                }
-                        }.GetNewClosure())
-                }
-                
-                # Save Configuration button event
-                if ($this.Window.SaveConfig) {
-                        $this.Window.SaveConfig.add_Click({
-                                try {
-                                        $configPath = Join-Path $PSScriptRoot "..\config.json"
-                                        
-                                        # Load existing config to preserve all provider configurations
-                                        $existingConfig = $null
-                                        if (Test-Path $configPath) {
-                                                try {
-                                                        $existingConfig = Get-Content -Path $configPath -Raw | ConvertFrom-Json
-                                                } catch {
-                                                        $gui.WriteSafeLog("Could not load existing config, creating new one", "WARNING")
-                                                }
-                                        }
-                                        
-                                        # Build configuration object from GUI fields
-                                        $config = @{
-                                                Provider = if ($gui.Window.ProviderSelect.SelectedItem) { $gui.Window.ProviderSelect.SelectedItem.Content } else { "" }
-                                                # Voice, Language, Format, Quality are now dynamic; handled via VoiceOptionsPanel
-                                                LastSaved = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
-                                                ProviderConfigurations = @{}
-                                        }
-                                        
-                                        # Preserve existing provider configurations
-                                        if ($existingConfig -and $existingConfig.ProviderConfigurations) {
-                                                foreach ($providerName in $existingConfig.ProviderConfigurations.PSObject.Properties.Name) {
-                                                        $providerConfig = $existingConfig.ProviderConfigurations.$providerName
-                                                        # Convert PSCustomObject to hashtable
-                                                        $configHash = @{}
-                                                        foreach ($prop in $providerConfig.PSObject.Properties) {
-                                                                $configHash[$prop.Name] = $prop.Value
-                                                        }
-                                                        $config.ProviderConfigurations[$providerName] = $configHash
-                                                }
-                                        }
-                                        
-                                        # Update current provider's configuration
-                                        $selectedProvider = $config.Provider
-                                        if ($selectedProvider) {
-                                                $providerInstance = Get-TTSProvider -ProviderName $selectedProvider
-                                                $gui.WriteSafeLog("Saving config for provider: $selectedProvider, has instance: $($null -ne $providerInstance), has Configuration: $($null -ne $providerInstance.Configuration)", "INFO")
-                                                if ($providerInstance -and $providerInstance.Configuration) {
-                                                        $gui.WriteSafeLog("Provider $selectedProvider Configuration keys: $($providerInstance.Configuration.Keys -join ', ')", "INFO")
-                                                        $config.ProviderConfigurations[$selectedProvider] = $providerInstance.Configuration
-                                                        $gui.WriteSafeLog("Updated configuration for provider: $selectedProvider", "INFO")
-                                                } else {
-                                                        $gui.WriteSafeLog("Provider $selectedProvider has no configuration to save", "WARNING")
-                                                }
-                                        }
-                                        
-                                        # Save to JSON file with proper formatting
-                                        $config | ConvertTo-Json -Depth 10 | Out-File -FilePath $configPath -Encoding UTF8
-                                        
-                                        $gui.WriteSafeLog("Configuration saved to: $configPath", "INFO")
-                                        [System.Windows.MessageBox]::Show(
-                                                "Configuration saved successfully!",
-                                                "Save Configuration",
-                                                [System.Windows.MessageBoxButton]::OK,
-                                                [System.Windows.MessageBoxImage]::Information
-                                        )
-                                } catch {
-                                        $gui.WriteSafeLog("Failed to save configuration: $($($_.Exception).Message)", "ERROR")
-                                        [System.Windows.MessageBox]::Show(
-                                                "Failed to save configuration:`n$($_.Exception.Message)",
-                                                "Save Error",
-                                                [System.Windows.MessageBoxButton]::OK,
-                                                [System.Windows.MessageBoxImage]::Error
-                                        )
-                                }
-                        }.GetNewClosure())
-                }
-                
-                # Load Configuration button event
-                if ($this.Window.LoadConfig) {
-                        $this.Window.LoadConfig.add_Click({
-                                try {
-                                        $configPath = Join-Path $PSScriptRoot "..\config.json"
-                                        
-                                        if (-not (Test-Path $configPath)) {
-                                                $gui.WriteSafeLog("No saved configuration found at: $configPath", "WARNING")
-                                                [System.Windows.MessageBox]::Show(
-                                                        "No saved configuration file found.`nPlease save a configuration first.",
-                                                        "Load Configuration",
-                                                        [System.Windows.MessageBoxButton]::OK,
-                                                        [System.Windows.MessageBoxImage]::Warning
-                                                )
-                                                return
-                                        }
-                                        
-                                        # Load configuration from JSON file
-                                        $config = Get-Content $configPath -Raw | ConvertFrom-Json
-                                        
-                                        # Apply to GUI fields
-                                        if ($config.Provider) {
-                                                foreach ($item in $gui.Window.ProviderSelect.Items) {
-                                                        if ($item.Content -eq $config.Provider) {
-                                                                $gui.Window.ProviderSelect.SelectedItem = $item
-                                                                break
-                                                        }
-                                                }
-                                        }
-                                        $gui.WriteSafeLog("Configuration loaded from: $configPath", "INFO")
-                                        [System.Windows.MessageBox]::Show(
-                                                "Configuration loaded successfully!",
-                                                "Load Configuration",
-                                                [System.Windows.MessageBoxButton]::OK,
-                                                [System.Windows.MessageBoxImage]::Information
-                                        )
-                                } catch {
-                                        $gui.WriteSafeLog("Failed to load configuration: $($($_.Exception).Message)", "ERROR")
-                                        [System.Windows.MessageBox]::Show(
-                                                "Failed to load configuration:`n$($_.Exception.Message)",
-                                                "Load Error",
-                                                [System.Windows.MessageBoxButton]::OK,
-                                                [System.Windows.MessageBoxImage]::Error
-                                        )
-                                }
-                        }.GetNewClosure())
-                }
-                
-                # Reset Configuration button event
-                if ($this.Window.ResetConfig) {
-                        $this.Window.ResetConfig.add_Click({
-                                $result = [System.Windows.MessageBox]::Show(
-                                        "Are you sure you want to reset all configuration to defaults?`nThis will clear all current settings.",
-                                        "Reset Configuration",
-                                        [System.Windows.MessageBoxButton]::YesNo,
-                                        [System.Windows.MessageBoxImage]::Question
-                                )
-                                
-                                if ($result -eq [System.Windows.MessageBoxResult]::Yes) {
-                                        try {
-                                                # Reset provider selection
-                                                $gui.Window.ProviderSelect.SelectedIndex = -1
-                                                
-                                                # Clear dynamic voice options
-                                                $voicePanel = $gui.Window.FindName('VoiceOptionsPanel')
-                                                if ($null -ne $voicePanel) {
-                                                        $voicePanel.Children.Clear()
-                                                }
-                                                
-                                                # Clear provider configurations
-                                                $providers = Get-AvailableTTSProviders
-                                                if ($providers) {
-                                                        foreach ($providerName in $providers) {
-                                                                $providerInstance = Get-TTSProvider -ProviderName $providerName
-                                                                if ($providerInstance -and $providerInstance.Configuration) {
-                                                                        $providerInstance.Configuration = @{}
-                                                                }
-                                                        }
-                                                }
-                                                
-                                                # Clear activity log
-                                                if ($gui.Window.LogOutput) {
-                                                        $gui.Window.LogOutput.Text = ""
-                                                }
-                                                
-                                                $gui.WriteSafeLog("Configuration reset to defaults", "INFO")
-                                                [System.Windows.MessageBox]::Show(
-                                                        "Configuration has been reset to defaults.",
-                                                        "Reset Complete",
-                                                        [System.Windows.MessageBoxButton]::OK,
-                                                        [System.Windows.MessageBoxImage]::Information
-                                                )
-                                        } catch {
-                                                $gui.WriteSafeLog("Failed to reset configuration: $($($_.Exception).Message)", "ERROR")
-                                                [System.Windows.MessageBox]::Show(
-                                                        "Failed to reset configuration:`n$($_.Exception.Message)",
-                                                        "Reset Error",
-                                                        [System.Windows.MessageBoxButton]::OK,
-                                                        [System.Windows.MessageBoxImage]::Error
-                                                )
-                                        }
-                                }
-                        }.GetNewClosure())
-                }
-                
-                # Browse Input button event
-                if ($this.Window.BrowseInputButton) {
-                        $this.Window.BrowseInputButton.add_Click({
-                                $dialog = New-Object Microsoft.Win32.OpenFileDialog
-                                $dialog.Filter = "Text files (*.txt)|*.txt|CSV files (*.csv)|*.csv|All files (*.*)|*.*"
-                                if ($dialog.ShowDialog() -eq $true) {
-                                        $gui.Window.InputFile.Text = $dialog.FileName
-                                }
-                        }.GetNewClosure())
-                }
-
-                if ($this.Window.BrowseOutputButton) {
-                        $this.Window.BrowseOutputButton.add_Click({
-                                $dialog = New-Object Microsoft.Win32.SaveFileDialog
-                                $dialog.Filter = "WAV files (*.wav)|*.wav|MP3 files (*.mp3)|*.mp3|All files (*.*)|*.*"
-                                if ($dialog.ShowDialog() -eq $true) {
-                                        $gui.Window.OutputFile.Text = $dialog.FileName
-                                        $gui.WriteSafeLog("Output file selected: $($dialog.FileName)", "INFO")
-                                }
-                        }.GetNewClosure())
-                }
-
-                # Import CSV button event
-                if ($this.Window.ImportCSV) {
-                        $this.Window.ImportCSV.add_Click({
-                                if ($this.Window.BulkMode.IsChecked) {
-                                $csvDialog = New-Object Microsoft.Win32.OpenFileDialog
-                                $csvDialog.Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*"
-                                $csvDialog.Title = "Select Bulk CSV File"
-                                if ($csvDialog.ShowDialog()) {
-                                                $csvPath = $csvDialog.FileName
-                                                $gui.Window.InputFile.Text = $csvPath
-                                                $gui.WriteSafeLog("Bulk CSV file selected: $csvPath", "INFO")
-                                                $providerItem = $gui.Window.ProviderSelect.SelectedItem
-                                                $providerName = $providerItem.Tag
-                                                $providerInstance = Get-TTSProvider -ProviderName $providerName
-                                                if (-not $providerInstance) {
-                                                        $gui.WriteSafeLog("Provider instance not found for $providerName", "ERROR")
-                                                        return
-                                                }
-                                                $progressBar = $gui.Window.ProgressBar
-                                                $outputFile = $gui.Window.OutputFile.Text
-                                                # Create a synchronized hashtable for cancellation
-                                                $script:BulkCancelFlag = [hashtable]::Synchronized(@{ Cancelled = $false })
-                                                $jobScript = {
-                                                        param($csvPath, $providerName, $outputFile, $cancelFlag)
-                                                        $rows = Import-Csv -Path $csvPath
-                                                        $total = $rows.Count
-                                                        $count = 0
-                                                        foreach ($row in $rows) {
-                                                                if ($cancelFlag.Cancelled) {
-                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                                                $gui.WriteSafeLog("Bulk CSV processing cancelled at row $count/$total.", "WARNING")
-                                                                                $progressBar.Value = 0
-                                                                        })
-                                                                        break
-                                                                }
-                                                                $text = $row.Text
-                                                                try {
-                                                                        $providerInstance = Get-TTSProvider -ProviderName $providerName
-                                                                        $providerInstance.ProcessTTS($text, $outputFile)
-                                                                        $count++
-                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                                                $progressBar.Value = [math]::Round(($count/$total)*100)
-                                                                        })
-                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                                                $gui.WriteSafeLog("Processed row $count/$total", "INFO")
-                                                                        })
-                                                                } catch {
-                                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                                                $gui.WriteSafeLog("Error processing row: $($($_.Exception).Message)", "ERROR")
-                                                                        })
-                                                                }
-                                                        }
-                                                        if (-not $cancelFlag.Cancelled) {
-                                                                [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                                        $gui.WriteSafeLog("Bulk CSV processing complete.", "INFO")
-                                                                })
-                                                        }
-                                                }
-                                                Start-Job -ScriptBlock $jobScript -ArgumentList $csvPath, $providerName, $outputFile, $script:BulkCancelFlag | Out-Null
-                                        }
-                                } else {
-                                        $gui.WriteSafeLog("Bulk mode not enabled. Import CSV ignored.", "INFO")
-                                }
-                        }.GetNewClosure())
-                }
-
-                # Generate Speech button event
-                if ($this.Window.GenerateSpeech) {
-                        $this.Window.GenerateSpeech.add_Click({
-                                try {
-                                        $providerItem = $gui.Window.ProviderSelect.SelectedItem
-                                        $providerName = $providerItem.Tag
-                                        if (-not $providerName) {
-                                                $gui.WriteSafeLog("No provider selected for speech generation.", "ERROR")
-                                                return
-                                        }
-                                        $providerInstance = Get-TTSProvider -ProviderName $providerName
-                                        if (-not $providerInstance) {
-                                                $gui.WriteSafeLog("Provider instance not found for $providerName", "ERROR")
-                                                return
-                                        }
-                                        $text = $gui.Window.TextInput.Text
-                                        $outputFile = $gui.Window.OutputFile.Text
-                                        # Collect dynamic voice options from VoiceOptionsPanel
-                                        $voiceOptions = @{}
-                                        $voicePanel = $gui.Window.VoiceOptionsPanel
-                                        if ($voicePanel -and $voicePanel.Children.Count -gt 0) {
-                                                foreach ($child in $voicePanel.Children) {
-                                                        if ($child.GetType().Name -eq "ComboBox") {
-                                                                $voiceOptions[$child.Name] = $child.SelectedItem
-                                                        } elseif ($child.GetType().Name -eq "TextBox") {
-                                                                $voiceOptions[$child.Name] = $child.Text
-                                                        } elseif ($child.GetType().Name -eq "Slider") {
-                                                                $voiceOptions[$child.Name] = $child.Value
-                                                        }
-                                                }
-                                        }
-                                        if ($providerInstance.PSObject.Properties.Name -contains "VoiceOptions") {
-                                                $providerInstance.VoiceOptions = $voiceOptions
-                                        }
-                                        if ($providerInstance -and -not ($providerInstance.PSObject.Methods.Name -contains 'ProcessTTS')) {
-                                                $gui.WriteSafeLog("Provider '$providerName' missing ProcessTTS method. Cannot generate speech.", "ERROR")
-                                                return
-                                        }
-                                        $progressBar = $gui.Window.ProgressBar
-                                        if ($text -and $outputFile) {
-                                                $gui.WriteSafeLog("Generating speech for input text...", "INFO")
-                                                $jobScript = {
-                                                    param($providerName, $text, $outputFile, $voiceOptions)
-                                                    try {
-                                                        $providerInstance = Get-TTSProvider -ProviderName $providerName
-                                                        if ($providerInstance.PSObject.Properties.Name -contains "VoiceOptions") {
-                                                            $providerInstance.VoiceOptions = $voiceOptions
-                                                        }
-                                                        $providerInstance.ProcessTTS($text, $outputFile)
-                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                            $progressBar.Value = 100
-                                                        })
-                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                            $gui.WriteSafeLog("Speech generation complete.", "INFO")
-                                                        })
-                                                    } catch {
-                                                        [System.Windows.Application]::Current.Dispatcher.Invoke([action]{
-                                                            $gui.WriteSafeLog("Error during speech generation: $($($_.Exception).Message)", "ERROR")
-                                                            $progressBar.Value = 0
-                                                        })
-                                                    }
-                                                }
-                                                Start-Job -ScriptBlock $jobScript -ArgumentList $providerName, $text, $outputFile, $voiceOptions | Out-Null
-                                        } else {
-                                                $gui.WriteSafeLog("Text input or output file missing.", "ERROR")
-                                        }
-                                } catch {
-                                        $gui.WriteSafeLog("Exception in GenerateSpeech handler: $($($_.Exception).Message)", "ERROR")
-                                }
-                        }.GetNewClosure())
-                }
-                $this.WriteSafeLog("Event handlers wired successfully", "DEBUG")
-        }
-        
-        [void]WriteSafeLog($Message, $Level = "INFO") {
-                # Write to console/file via logging system (this will also update GUI via the logging module)
-                if (Get-Command Add-ApplicationLog -Module "GUI" -ErrorAction SilentlyContinue) {
-                        Add-ApplicationLog -Module "GUI" -Message $Message -Level $Level
-                } else {
-                        # Fallback: Write to console and GUI manually
-                        $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss.fff"
-                        $consoleEntry = "[$timestamp] [$Level] [GUI] $Message"
-                        $Colour = switch ($Level) {
-                                "ERROR" { "Red" }
-                                "WARNING" { "Yellow" }
-                                "DEBUG" { "Gray" }
-                                default { "White" }
-                        }
-                        Write-Host $consoleEntry -ForegroundColor $Colour
-                        
-                        # Update GUI log output
-                        if ($this.Window -and $this.Window.LogOutput) {
-                                try {
-                                        $guiTimestamp = Get-Date -Format "HH:mm:ss"
-                                        $logEntry = "[$guiTimestamp] [$Level] $Message`r`n"
-                                        $this.Window.Dispatcher.Invoke([Action]{
-                                                $this.Window.LogOutput.AppendText($logEntry)
-                                                $this.Window.LogOutput.ScrollToEnd()
-                                        })
-                                } catch {
-                                        $this.WriteSafeLog("Error updating GUI log output: $($($_.Exception).Message)", "ERROR")
-                                }
-                        }
-                }
-        }
-        
-        [object]ConvertXAMLtoWindow($XAML) {
-                # WPF availability is verified before calling this method
-                # Clean up XAML string - remove any trailing quotes that might be included from here-string parsing
-                $cleanXAML = $XAML
-                if ($cleanXAML.EndsWith('"')) {
-                        $cleanXAML = $cleanXAML.Substring(0, $cleanXAML.Length - 1)
-                        $this.WriteSafeLog("DEBUG: Removed trailing quote from XAML", "DEBUG")
-                }
-                $this.WriteSafeLog("DEBUG: XAML length: $($cleanXAML.Length), starts with: $($cleanXAML.Substring(0, 50))", "DEBUG")
-                
-                try {
-                        $reader = [System.Xml.XmlReader]::Create([IO.StringReader]$cleanXAML)
-                        $result = [System.Windows.Markup.XamlReader]::Load($reader)
-                        $reader.Close()
-                        $this.WriteSafeLog("DEBUG: XAML parsed successfully, result type: $($result.GetType().Name)", "DEBUG")
-                        
-                        # Bind named elements to the window object for easy access
-                        $reader = [System.Xml.XmlReader]::Create([IO.StringReader]$cleanXAML)
-                        while ($reader.Read()) {
-                                $name = $reader.GetAttribute('Name')
-                                if (!$name) { $name = $reader.GetAttribute('x:Name') }
-                                if ($name) { $result | Add-Member NoteProperty -Name $name -Value $result.FindName($name) -Force }
-                        }
-                        $reader.Close()
-                        
-                        if ($result -isnot [System.Windows.Window]) {
-                                $this.WriteSafeLog("ERROR: XAML root element is not a Window. Type: $($result.GetType().FullName)", "ERROR")
-                                return $null
-                        }
-                        return $result
-                } catch {
-                        $msg = "ERROR: WPF XAML loading or parsing failed: $($_.Exception.Message)"
-                        if ($_.Exception.InnerException) {
-                                $msg += " | InnerException: $($_.Exception.InnerException.Message)"
-                        }
-                        $this.WriteSafeLog($msg, "ERROR")
-                        return $null
-                }
-        }
-        
-        [object]GetGUIConfiguration() {
-                # ... Get GUI configuration logic ...
-                # For now, return $null to avoid missing return error
-                return $null
-        }
+function Get-TTSFormatChoice {
+    <#
+    .SYNOPSIS
+    Works out which output formats to offer and which one to select.
+    .OUTPUTS
+    @{ Formats; Selected; PassToProvider } - PassToProvider is $false when the provider chooses its own
+    encoding (its voice options have no Formats list), so the GUI must not override it.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$VoiceOptions,
+        [string[]]$SupportedFormats = @('mp3'),
+        [string]$Preferred
+    )
+    $fromOptions = $VoiceOptions.ContainsKey('Formats') -and @($VoiceOptions.Formats).Count -gt 0
+    $formats = @(if ($fromOptions) { $VoiceOptions.Formats | ForEach-Object { [string]$_ } } else { $SupportedFormats })
+    if ($formats.Count -eq 0) { $formats = @('mp3') }
+    $selected = $formats[0]
+    if ($Preferred -and $formats -contains $Preferred) { $selected = $Preferred }
+    elseif ($VoiceOptions.Defaults -and $VoiceOptions.Defaults.Formats -and $formats -contains $VoiceOptions.Defaults.Formats) { $selected = [string]$VoiceOptions.Defaults.Formats }
+    return @{ Formats = $formats; Selected = $selected; PassToProvider = $fromOptions }
 }
 
-function New-GUI {
-        param(
-                
-                [string]$Profile = "Default"
-        )
-        return [GUI]::new($Profile)
+function ConvertTo-TTSFileExtension {
+    <#
+    .SYNOPSIS
+    File extension for a provider format name (mp3_44100_128 -> mp3).
+    #>
+    param([Parameter(Mandatory = $true)][string]$Format)
+    $extension = $Format.Split('_')[0].ToLowerInvariant().TrimStart('.')
+    if ($extension -eq 'pcm') { return 'wav' }
+    return $extension
 }
 
-function Show-AdvancedVoiceSettings {
-        <#
-        .SYNOPSIS
-                Shows advanced voice settings Dialogue for the specified TTS provider
-        .DESCRIPTION
-                This function displays provider-specific advanced voice options Dialogue.
-                Currently only OpenAI is fully implemented.
-        .PARAMETER Provider
-                The name of the TTS provider (e.g., "OpenAI", "ElevenLabs", etc.)
-        #>
-        [CmdletBinding()]
-        param(
-                [Parameter(Mandatory = $true)]
-                [string]$Provider
-        )
-        
-        try {
-                Add-ApplicationLog -Module "GUI" -Message "Opening advanced voice settings for provider: $Provider" -Level "INFO"
-                
-                # Get provider instance
-                $providerInstance = Get-TTSProvider -ProviderName $Provider
-                if (-not $providerInstance) {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Provider instance not found for $Provider" -Level "ERROR"
-                        [System.Windows.MessageBox]::Show(
-                                "Provider not found. Please ensure the provider module is loaded.",
-                                "Advanced Settings Error",
-                                [System.Windows.MessageBoxButton]::OK,
-                                [System.Windows.MessageBoxImage]::Error
-                        )
-                        return
-                }
-                
-                # Check if provider has ShowAdvancedVoiceDialog method
-                if (-not ($providerInstance.PSObject.Methods.Name -contains 'ShowAdvancedVoiceDialog')) {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice Dialogue not yet implemented for $Provider" -Level "WARNING"
-                        [System.Windows.MessageBox]::Show(
-                                "Advanced voice settings are not yet implemented for $Provider.`n`nThis feature is currently available for OpenAI only.",
-                                "Advanced Settings",
-                                [System.Windows.MessageBoxButton]::OK,
-                                [System.Windows.MessageBoxImage]::Information
-                        )
-                        return
-                }
-                
-                # Get current configuration for the provider
-                $currentConfig = @{}
-                if ($providerInstance.Configuration -and $providerInstance.Configuration.Count -gt 0) {
-                        $currentConfig = $providerInstance.Configuration
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Using existing configuration for $Provider advanced Dialogue" -Level "DEBUG"
-                } else {
-                        # Try to load from config.json
-                        try {
-                                $configPath = Join-Path $PSScriptRoot "..\config.json"
-                                if (Test-Path $configPath) {
-                                        $savedConfig = Get-Content $configPath -Raw | ConvertFrom-Json
-                                        if ($savedConfig.ProviderConfigurations -and $savedConfig.ProviderConfigurations.$Provider) {
-                                                $providerConfig = $savedConfig.ProviderConfigurations.$Provider
-                                                # Convert PSCustomObject to hashtable
-                                                foreach ($key in $providerConfig.PSObject.Properties.Name) {
-                                                        $currentConfig[$key] = $providerConfig.$key
-                                                }
-                                                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Loaded saved configuration for $Provider from config.json" -Level "DEBUG"
-                                        }
-                                }
-                        } catch {
-                                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Failed to load saved config for $Provider`: $($($_.Exception).Message)" -Level "WARNING"
-                        }
-                }
-                
-                # Call the provider's advanced Dialogue
-                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Calling ShowAdvancedVoiceDialog for $Provider" -Level "DEBUG"
-                $result = $providerInstance.ShowAdvancedVoiceDialog($currentConfig)
-                
-                # Handle the result
-                if ($result -and $result.Success) {
-                        # Update provider instance configuration with advanced options
-                        if (-not $providerInstance.Configuration) {
-                                $providerInstance.Configuration = @{}
-                        }
-                        
-                        # Merge advanced options into configuration
-                        foreach ($key in $result.Keys) {
-                                if ($key -ne 'Success') {
-                                        $providerInstance.Configuration[$key] = $result[$key]
-                                }
-                        }
-                        
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice settings saved for $Provider" -Level "INFO"
-                        [System.Windows.MessageBox]::Show(
-                                "Advanced voice settings saved successfully for $Provider!",
-                                "Advanced Settings",
-                                [System.Windows.MessageBoxButton]::OK,
-                                [System.Windows.MessageBoxImage]::Information
-                        )
-                } elseif ($result -and -not $result.Success) {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice settings Dialogue Cancelled for $Provider" -Level "DEBUG"
-                } else {
-                        Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Advanced voice settings Dialogue failed for $Provider" -Level "WARNING"
-                }
-                
-        } catch {
-                Add-ApplicationLog -Module "GUI" -Module "GUI" -Message "Error in Show-AdvancedVoiceSettings for $Provider`: $($($_.Exception).Message)" -Level "ERROR"
-                [System.Windows.MessageBox]::Show(
-                        "Error opening advanced voice settings:`n$($_.Exception.Message)",
-                        "Advanced Settings Error",
-                        [System.Windows.MessageBoxButton]::OK,
-                        [System.Windows.MessageBoxImage]::Error
-                )
+function New-TTSGenerationRequest {
+    <#
+    .SYNOPSIS
+    Validates what the user entered and builds the job list.
+    .PARAMETER Output
+    Single mode: a folder (file named speech_<time>) or a full file path. Bulk mode: a folder.
+    .OUTPUTS
+    @{ Jobs; Errors; OutputDirectory }. Errors lists problems that stop generation; rows with
+    problems are still returned as jobs carrying an Error so they are reported, not lost.
+    #>
+    param(
+        [switch]$BulkMode,
+        [string]$InputFile,
+        [string]$Output,
+        [string]$Text,
+        [string]$Format = 'mp3'
+    )
+    $errors = @()
+    $extension = ConvertTo-TTSFileExtension $Format
+    $result = @{ Jobs = @(); Errors = $errors; OutputDirectory = $null }
+
+    if ([string]::IsNullOrWhiteSpace($Output)) {
+        $result.Errors = @('Choose where to save the audio (Output).')
+        return $result
+    }
+    $Output = $Output.Trim().Trim('"')
+    $outputExtension = [System.IO.Path]::GetExtension($Output).TrimStart('.').ToLowerInvariant()
+    $outputIsFile = $script:AudioExtensions -contains $outputExtension
+
+    if ($BulkMode) {
+        if ($outputIsFile) { $result.Errors = @('In bulk mode Output must be a folder, not a file.'); return $result }
+        if ([string]::IsNullOrWhiteSpace($InputFile)) { $result.Errors = @('Choose a CSV file for bulk mode.'); return $result }
+        try { $rows = @(Import-TTSScript -Path $InputFile.Trim().Trim('"')) } catch {
+            $result.Errors = @($_.Exception.Message)
+            return $result
         }
+        $result.OutputDirectory = $Output
+        $result.Jobs = @(New-TTSJobList -Rows $rows -OutputDirectory $Output -Extension $extension)
+        if (@($result.Jobs | Where-Object { -not $_.Error }).Count -eq 0) { $result.Errors = @('The CSV has no usable rows.') }
+        return $result
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { $result.Errors = @('Enter some text to convert.'); return $result }
+    if ($outputIsFile) {
+        $directory = [System.IO.Path]::GetDirectoryName($Output)
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($Output)
+    } else {
+        $directory = $Output
+        $name = 'speech_' + (Get-Date -Format 'yyyyMMdd_HHmmss')
+    }
+    if ([string]::IsNullOrWhiteSpace($directory)) { $directory = (Get-Location).Path }
+    $result.OutputDirectory = $directory
+    $result.Jobs = @(New-TTSJobList -Rows @([PSCustomObject]@{ Row = 1; Text = $Text.Trim(); FileName = $name }) -OutputDirectory $directory -Extension $extension)
+    return $result
 }
 
-Export-ModuleMember -Function New-GUI
-Export-ModuleMember -Function Show-AdvancedVoiceSettings
+function Format-TTSLogLine {
+    param([string]$Level = 'INFO', [string]$Message, [datetime]$Time = (Get-Date))
+    return '[{0}] {1,-7} {2}' -f $Time.ToString('HH:mm:ss'), $Level, $Message
+}
+
+#endregion
+
+#region Window behaviour (WPF)
+
+function Write-GuiLog {
+    param([string]$Message, [string]$Level = 'INFO', [switch]$NoFile, [datetime]$Time = (Get-Date))
+    $Message = Protect-LogText $Message
+    if (-not $NoFile -and (Get-Command -Name Add-ApplicationLog -ErrorAction SilentlyContinue)) {
+        Add-ApplicationLog -Module 'GUI' -Message $Message -Level $Level
+    }
+    if ($script:Ui -and $script:Ui.C.LogOutput) {
+        $script:Ui.C.LogOutput.AppendText((Format-TTSLogLine -Level $Level -Message $Message -Time $Time) + [Environment]::NewLine)
+        $script:Ui.C.LogOutput.ScrollToEnd()
+    }
+}
+
+function Set-GuiStatus {
+    param([string]$Text)
+    $script:Ui.C.ProgressStatus.Text = $Text
+}
+
+function Set-GuiIndicator {
+    param($Control, [string]$Text, [ValidateSet('Good', 'Warn', 'Bad')][string]$State)
+    $colours = @{ Good = '#FF4EC9B0'; Warn = '#FFFFCC00'; Bad = '#FFFF6B6B' }
+    $Control.Text = $Text
+    $Control.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($colours[$State])
+}
+
+function Get-GuiComboValue {
+    param($Combo)
+    if ($Combo.IsEditable -and -not [string]::IsNullOrWhiteSpace($Combo.Text)) { return $Combo.Text.Trim() }
+    $item = $Combo.SelectedItem
+    if ($null -eq $item) { return $null }
+    if ($item -is [System.Windows.Controls.ComboBoxItem]) {
+        if ($null -ne $item.Tag) { return [string]$item.Tag }
+        return [string]$item.Content
+    }
+    return [string]$item
+}
+
+function Set-GuiComboItems {
+    param($Combo, [string[]]$Items, [string]$Selected)
+    $Combo.Items.Clear()
+    foreach ($value in $Items) { [void]$Combo.Items.Add($value) }
+    if ($Selected) {
+        if ($Items -contains $Selected) { $Combo.SelectedItem = $Selected } elseif ($Combo.IsEditable) { $Combo.Text = $Selected }
+    } elseif ($Items.Count -gt 0) { $Combo.SelectedIndex = 0 }
+}
+
+function Get-GuiProviderState {
+    # Hashtables for the selected provider inside the settings, created on first use
+    $name = $script:Ui.ProviderName
+    if (-not $script:Ui.Settings.Providers.ContainsKey($name)) { $script:Ui.Settings.Providers[$name] = @{} }
+    if (-not $script:Ui.Settings.VoiceOptions.ContainsKey($name)) { $script:Ui.Settings.VoiceOptions[$name] = @{} }
+    return @{ Config = $script:Ui.Settings.Providers[$name]; Voice = $script:Ui.Settings.VoiceOptions[$name] }
+}
+
+function Update-GuiProviderStatus {
+    $provider = $script:Ui.Provider
+    if (-not $provider) {
+        Set-GuiIndicator $script:Ui.C.ConfigurationStatus 'No provider' 'Bad'
+        return
+    }
+    $validation = $provider.ValidateConfiguration($provider.Configuration)
+    if ($validation.IsValid) {
+        Set-GuiIndicator $script:Ui.C.ConfigurationStatus 'Configured' 'Good'
+    } else {
+        Set-GuiIndicator $script:Ui.C.ConfigurationStatus 'Not Configured' 'Warn'
+        $script:Ui.C.ConfigurationStatus.ToolTip = ($validation.Errors -join [Environment]::NewLine)
+    }
+    $script:Ui.C.Connect.IsEnabled = $validation.IsValid
+}
+
+function Save-GuiVoiceSelections {
+    # Copies the drop-down choices into the settings and the provider instance
+    if (-not $script:Ui.Provider) { return }
+    $state = Get-GuiProviderState
+    foreach ($entry in $script:Ui.OptionCombos) {
+        $value = Get-GuiComboValue $entry.Combo
+        if ($value) { $state.Voice[$entry.Key] = $value }
+    }
+    $format = Get-GuiComboValue $script:Ui.C.FileTypeSelect
+    if ($format) { $script:Ui.Settings.Output.Format = $format }
+    $script:Ui.Provider.VoiceOptions = $state.Voice.Clone()
+}
+
+function Update-GuiVoiceOptions {
+    $panel = $script:Ui.C.VoiceOptionsPanel
+    $panel.Children.Clear()
+    $script:Ui.OptionCombos = @()
+    $provider = $script:Ui.Provider
+    if (-not $provider) { return }
+
+    $state = Get-GuiProviderState
+    $options = @{ Voices = @(); Defaults = @{}; SupportsAdvanced = $false }
+    $previousCursor = $script:Ui.Window.Cursor
+    $script:Ui.Window.Cursor = [System.Windows.Input.Cursors]::Wait
+    try { $options = $provider.GetVoiceOptions() } catch {
+        Write-GuiLog "Could not load voice options for $($script:Ui.ProviderName): $($_.Exception.Message)" 'WARNING'
+    } finally { $script:Ui.Window.Cursor = $previousCursor }
+
+    foreach ($list in (Get-TTSVoiceOptionLists -VoiceOptions $options -Current $state.Voice)) {
+        $label = New-Object System.Windows.Controls.Label
+        $label.Content = "$($list.Label):"
+        $label.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+        $combo = New-Object System.Windows.Controls.ComboBox
+        $combo.MinWidth = if ($list.Key -eq 'Voice') { 260 } else { 150 }
+        $combo.Margin = New-Object System.Windows.Thickness(0, 0, 16, 0)
+        $combo.IsEditable = ($list.Key -eq 'Voice')   # voice ids can be typed when the list is incomplete
+        $combo.ToolTip = $list.Key
+        Set-GuiComboItems -Combo $combo -Items $list.Items -Selected $list.Selected
+        [void]$panel.Children.Add($label)
+        [void]$panel.Children.Add($combo)
+        $script:Ui.OptionCombos += @{ Key = $list.Key; Combo = $combo }
+    }
+
+    $choice = Get-TTSFormatChoice -VoiceOptions $options -SupportedFormats $provider.SupportedFormats -Preferred $script:Ui.Settings.Output.Format
+    $script:Ui.FormatChoice = $choice
+    Set-GuiComboItems -Combo $script:Ui.C.FileTypeSelect -Items $choice.Formats -Selected $choice.Selected
+    $script:Ui.SupportsAdvanced = [bool]$options.SupportsAdvanced
+    $script:Ui.C.AdvancedVoice.IsEnabled = $script:Ui.SupportsAdvanced
+}
+
+function Select-GuiProvider {
+    param([string]$Name)
+    if ($script:Ui.Provider) { Save-GuiVoiceSelections }
+    $script:Ui.ProviderName = $Name
+    $script:Ui.Provider = $null
+    if ($Name) { $script:Ui.Provider = Get-TTSProvider -ProviderName $Name }
+    Set-GuiIndicator $script:Ui.C.CredentialsStatus 'Not Connected' 'Bad'
+    Set-GuiIndicator $script:Ui.C.APIStatus 'API: Not Tested' 'Bad'
+    if (-not $script:Ui.Provider) {
+        Write-GuiLog "Provider '$Name' is not available" 'ERROR'
+        Update-GuiProviderStatus
+        Update-GuiVoiceOptions
+        return
+    }
+    $state = Get-GuiProviderState
+    $script:Ui.Provider.Configuration = $state.Config.Clone()
+    $script:Ui.Provider.VoiceOptions = $state.Voice.Clone()
+    $script:Ui.Settings.SelectedProvider = $Name
+    Update-GuiProviderStatus
+    Update-GuiVoiceOptions
+    Set-GuiStatus "Ready - $($script:Ui.Provider.DisplayName) selected"
+}
+
+function Save-GuiSettings {
+    param([switch]$Quiet)
+    try {
+        Save-GuiVoiceSelections
+        $script:Ui.Settings.Output.Directory = $script:Ui.C.OutputFile.Text
+        $path = Save-TTSSettings -Settings $script:Ui.Settings -Path $script:Ui.SettingsPath
+        if (-not $Quiet) { Write-GuiLog "Settings saved to $path" }
+        if (-not (Test-TTSWindowsHost)) { Write-GuiLog 'API keys are not saved on this system (Windows is needed to encrypt them).' 'WARNING' }
+    } catch {
+        Write-GuiLog "Could not save settings: $($_.Exception.Message)" 'ERROR'
+    }
+}
+
+function Test-TTSWindowsHost {
+    return [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+}
+
+function Set-GuiSettings {
+    param([hashtable]$Settings)
+    $script:Ui.Settings = $Settings
+    foreach ($warning in @($Settings.Warnings)) { if ($warning) { Write-GuiLog $warning 'WARNING' } }
+    $script:Ui.C.OutputFile.Text = [string]$Settings.Output.Directory
+    $script:Ui.Provider = $null
+
+    $combo = $script:Ui.C.ProviderSelect
+    $target = $null
+    foreach ($item in $combo.Items) { if ($item.Tag -eq $Settings.SelectedProvider) { $target = $item } }
+    if (-not $target -and $combo.Items.Count -gt 0) { $target = $combo.Items[0] }
+    $script:Ui.Loading = $true
+    try { $combo.SelectedItem = $target } finally { $script:Ui.Loading = $false }
+    if ($target) { Select-GuiProvider -Name $target.Tag } else { Select-GuiProvider -Name $null }
+}
+
+function Invoke-GuiConfigure {
+    $provider = $script:Ui.Provider
+    if (-not $provider) { return }
+    $state = Get-GuiProviderState
+    $result = $provider.ShowConfigurationDialog($state.Config.Clone())
+    if (-not $result.Success) {
+        if ($result.Error) { Write-GuiLog "Configuration dialog failed: $($result.Error)" 'ERROR' }
+        return
+    }
+    foreach ($key in @($result.Keys)) { if ($key -ne 'Success') { $state.Config[$key] = $result[$key] } }
+    $provider.Configuration = $state.Config.Clone()
+    Write-GuiLog "$($provider.DisplayName) configuration updated"
+    Update-GuiProviderStatus
+    Update-GuiVoiceOptions
+    Set-GuiIndicator $script:Ui.C.CredentialsStatus 'Not Connected' 'Bad'
+    Save-GuiSettings -Quiet
+}
+
+function Invoke-GuiConnect {
+    $provider = $script:Ui.Provider
+    if (-not $provider) { return }
+    $validation = $provider.ValidateConfiguration($provider.Configuration)
+    if (-not $validation.IsValid) {
+        Write-GuiLog ("Configure $($provider.DisplayName) first: " + ($validation.Errors -join '; ')) 'WARNING'
+        return
+    }
+    Set-GuiStatus "Testing $($provider.DisplayName) credentials..."
+    $previousCursor = $script:Ui.Window.Cursor
+    $script:Ui.Window.Cursor = [System.Windows.Input.Cursors]::Wait
+    $ok = $false
+    try { $ok = $provider.TestCredentials($provider.Configuration) } catch {
+        Write-GuiLog "Credential test failed: $($_.Exception.Message)" 'ERROR'
+    } finally { $script:Ui.Window.Cursor = $previousCursor }
+    if ($ok) {
+        Set-GuiIndicator $script:Ui.C.CredentialsStatus 'Connected' 'Good'
+        Set-GuiIndicator $script:Ui.C.APIStatus 'API: OK' 'Good'
+        Write-GuiLog "$($provider.DisplayName) credentials work"
+        Set-GuiStatus "Connected to $($provider.DisplayName)"
+        Update-GuiVoiceOptions   # a working key can unlock the full voice list
+    } else {
+        Set-GuiIndicator $script:Ui.C.CredentialsStatus 'Failed' 'Bad'
+        Set-GuiIndicator $script:Ui.C.APIStatus 'API: Failed' 'Bad'
+        Write-GuiLog "$($provider.DisplayName) rejected the credentials. Check the key and region in Configure." 'ERROR'
+        Set-GuiStatus 'Credential test failed'
+    }
+}
+
+function Invoke-GuiAdvanced {
+    $provider = $script:Ui.Provider
+    if (-not $provider) { return }
+    Save-GuiVoiceSelections
+    $state = Get-GuiProviderState
+    $current = $state.Config.Clone()
+    foreach ($key in $state.Voice.Keys) { $current[$key] = $state.Voice[$key] }
+    $result = $provider.ShowAdvancedVoiceDialog($current)
+    if (-not $result.Success) {
+        if ($result.Error) { Write-GuiLog "Advanced voice dialog failed: $($result.Error)" 'ERROR' }
+        return
+    }
+    foreach ($key in @($result.Keys)) { if ($key -ne 'Success') { $state.Voice[$key] = $result[$key] } }
+    $provider.VoiceOptions = $state.Voice.Clone()
+    Write-GuiLog "$($provider.DisplayName) voice options updated"
+    Update-GuiVoiceOptions
+}
+
+function Invoke-GuiBrowseInput {
+    $dialog = New-Object Microsoft.Win32.OpenFileDialog
+    $dialog.Filter = 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
+    $dialog.Title = 'Choose a CSV script (columns SCRIPT, FILENAME)'
+    if ($dialog.ShowDialog($script:Ui.Window)) {
+        $script:Ui.C.InputFile.Text = $dialog.FileName
+        $script:Ui.C.BulkMode.IsChecked = $true
+        Invoke-GuiCheckCsv
+    }
+}
+
+function Invoke-GuiCheckCsv {
+    $path = $script:Ui.C.InputFile.Text.Trim().Trim('"')
+    if (-not $path) { Invoke-GuiBrowseInput; return }
+    try {
+        $rows = @(Import-TTSScript -Path $path)
+        $bad = @($rows | Where-Object { $_.Error })
+        Write-GuiLog "CSV loaded: $($rows.Count) row(s), $($rows.Count - $bad.Count) ready"
+        foreach ($row in $bad) { Write-GuiLog "Row $($row.Row): $($row.Error)" 'WARNING' }
+        $script:Ui.C.BulkMode.IsChecked = $true
+        Set-GuiStatus "Bulk mode: $($rows.Count - $bad.Count) file(s) to generate"
+    } catch {
+        Write-GuiLog $_.Exception.Message 'ERROR'
+    }
+}
+
+function Invoke-GuiBrowseOutput {
+    if ($script:Ui.C.BulkMode.IsChecked) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = 'Folder for the generated audio files'
+        if ($script:Ui.C.OutputFile.Text -and (Test-Path -LiteralPath $script:Ui.C.OutputFile.Text -PathType Container)) { $dialog.SelectedPath = $script:Ui.C.OutputFile.Text }
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $script:Ui.C.OutputFile.Text = $dialog.SelectedPath }
+        $dialog.Dispose()
+        return
+    }
+    $format = Get-GuiComboValue $script:Ui.C.FileTypeSelect
+    if (-not $format) { $format = 'mp3' }
+    $extension = ConvertTo-TTSFileExtension $format
+    $dialog = New-Object Microsoft.Win32.SaveFileDialog
+    $dialog.Filter = "$($extension.ToUpperInvariant()) audio (*.$extension)|*.$extension"
+    $dialog.FileName = "speech.$extension"
+    if ($script:Ui.C.OutputFile.Text -and (Test-Path -LiteralPath $script:Ui.C.OutputFile.Text -PathType Container)) { $dialog.InitialDirectory = $script:Ui.C.OutputFile.Text }
+    if ($dialog.ShowDialog($script:Ui.Window)) { $script:Ui.C.OutputFile.Text = $dialog.FileName }
+}
+
+function Set-GuiBusy {
+    param([bool]$Busy)
+    $c = $script:Ui.C
+    $c.GenerateSpeech.IsEnabled = -not $Busy
+    $c.CancelGeneration.IsEnabled = $Busy
+    foreach ($name in @('ProviderSelect', 'Configure', 'Connect', 'AdvancedVoice', 'LoadConfig', 'ResetConfig', 'ImportCSV', 'BrowseInputButton', 'BrowseOutputButton', 'BulkMode', 'FileTypeSelect', 'VoiceOptionsPanel')) {
+        $c[$name].IsEnabled = -not $Busy
+    }
+    if (-not $Busy) {
+        Update-GuiProviderStatus
+        $c.AdvancedVoice.IsEnabled = [bool]$script:Ui.SupportsAdvanced
+    }
+}
+
+function Invoke-GuiGenerate {
+    if ($script:Ui.Job) { return }
+    $provider = $script:Ui.Provider
+    if (-not $provider) { Write-GuiLog 'Select a provider first' 'WARNING'; return }
+    $validation = $provider.ValidateConfiguration($provider.Configuration)
+    if (-not $validation.IsValid) {
+        Write-GuiLog ("Configure $($provider.DisplayName) first: " + ($validation.Errors -join '; ')) 'WARNING'
+        return
+    }
+    Save-GuiVoiceSelections
+    $c = $script:Ui.C
+    $format = Get-GuiComboValue $c.FileTypeSelect
+    if (-not $format) { $format = 'mp3' }
+    $request = New-TTSGenerationRequest -BulkMode:([bool]$c.BulkMode.IsChecked) -InputFile $c.InputFile.Text -Output $c.OutputFile.Text -Text $c.TextInput.Text -Format $format
+    if (@($request.Errors).Count -gt 0) {
+        foreach ($problem in $request.Errors) { Write-GuiLog $problem 'WARNING' }
+        Set-GuiStatus $request.Errors[0]
+        return
+    }
+
+    $state = Get-GuiProviderState
+    $options = $state.Voice.Clone()
+    if ($script:Ui.FormatChoice -and $script:Ui.FormatChoice.PassToProvider) { $options.Format = $format }
+    $entry = Get-AvailableProviders | Where-Object { $_.Name -eq $script:Ui.ProviderName } | Select-Object -First 1
+    if (-not $entry -or -not $entry.ModulePath) { Write-GuiLog "Cannot find the module for $($script:Ui.ProviderName)" 'ERROR'; return }
+
+    $jobs = @($request.Jobs)
+    Write-GuiLog "Generating $($jobs.Count) file(s) with $($provider.DisplayName) into $($request.OutputDirectory)"
+    $c.ProgressBar.Value = 0
+    Set-GuiBusy $true
+    try {
+        $script:Ui.Job = Start-TTSGenerationJob -ProviderName $script:Ui.ProviderName -ProviderModulePath $entry.ModulePath `
+            -Settings $state.Config.Clone() -Jobs $jobs -Options $options `
+            -ExistingFiles ([string]$script:Ui.Settings.Output.ExistingFiles) -LogPath $script:Ui.LogPath
+    } catch {
+        Write-GuiLog "Could not start generation: $($_.Exception.Message)" 'ERROR'
+        Set-GuiBusy $false
+        return
+    }
+    $script:Ui.Timer.Start()
+}
+
+function Update-GuiGenerationProgress {
+    $job = $script:Ui.Job
+    if (-not $job) { $script:Ui.Timer.Stop(); return }
+    $state = $job.State
+    foreach ($message in (Receive-TTSStateMessages -State $state)) {
+        Write-GuiLog -Message $message.Message -Level $message.Level -Time $message.Time -NoFile
+    }
+    $total = [Math]::Max(1, [int]$state.Total)
+    $script:Ui.C.ProgressBar.Value = [Math]::Min(100, 100.0 * $state.Completed / $total)
+    if ($state.Cancel -and -not $state.Done) { Set-GuiStatus 'Stopping after the current file...' }
+    elseif ($state.Current) { Set-GuiStatus ("Generating {0} of {1}: {2}" -f ([Math]::Min($state.Completed + 1, $state.Total)), $state.Total, $state.Current) }
+
+    if (-not $state.Done) { return }
+    $script:Ui.Timer.Stop()
+    $summary = Complete-TTSGenerationJob -Job $job -TimeoutSeconds 5
+    foreach ($message in (Receive-TTSStateMessages -State $state)) {
+        Write-GuiLog -Message $message.Message -Level $message.Level -Time $message.Time -NoFile
+    }
+    $script:Ui.Job = $null
+    Set-GuiBusy $false
+    if ($summary) {
+        foreach ($failure in @($summary.Failures)) { Write-GuiLog "Row $($failure.Row) ($($failure.FileName)): $($failure.Error)" 'ERROR' -NoFile }
+        $text = "$($summary.Succeeded) created, $($summary.Failed) failed, $($summary.Skipped) skipped"
+        if ($summary.Cancelled) { $text = "Stopped: $text" } else { $text = "Done: $text" }
+        Set-GuiStatus $text
+        if ($summary.Succeeded -gt 0) { Set-GuiIndicator $script:Ui.C.APIStatus 'API: OK' 'Good' }
+        elseif ($summary.Failed -gt 0) { Set-GuiIndicator $script:Ui.C.APIStatus 'API: Errors' 'Bad' }
+    }
+    $script:Ui.C.ProgressBar.Value = 100
+}
+
+function Invoke-GuiCancel {
+    if ($script:Ui.Job) {
+        Stop-TTSGenerationJob -Job $script:Ui.Job
+        Write-GuiLog 'Cancelling: the current file will finish first' 'WARNING'
+        Set-GuiStatus 'Stopping after the current file...'
+    }
+}
+
+function Invoke-GuiLoad {
+    $dialog = New-Object Microsoft.Win32.OpenFileDialog
+    $dialog.Filter = 'Settings (*.json)|*.json'
+    $dialog.Title = 'Load settings'
+    if (-not $dialog.ShowDialog($script:Ui.Window)) { return }
+    $settings = Read-TTSSettings -Path $dialog.FileName
+    Set-GuiSettings -Settings $settings
+    Write-GuiLog "Settings loaded from $($dialog.FileName)"
+}
+
+function Invoke-GuiReset {
+    $answer = [System.Windows.MessageBox]::Show($script:Ui.Window,
+        "Reset voice, output and file type choices to their defaults?`n`nAPI keys and provider configuration are kept.",
+        'Reset settings', [System.Windows.MessageBoxButton]::OKCancel, [System.Windows.MessageBoxImage]::Question)
+    if ($answer -ne [System.Windows.MessageBoxResult]::OK) { return }
+    $fresh = New-TTSSettings
+    $fresh.Providers = $script:Ui.Settings.Providers
+    $fresh.SelectedProvider = $script:Ui.Settings.SelectedProvider
+    $fresh.NeedsSave = $false
+    $fresh.Warnings = @()
+    $script:Ui.OptionCombos = @()
+    Set-GuiSettings -Settings $fresh
+    Write-GuiLog 'Voice and output settings reset to defaults'
+}
+
+function Invoke-GuiExportLog {
+    $dialog = New-Object Microsoft.Win32.SaveFileDialog
+    $dialog.Filter = 'Text files (*.txt)|*.txt'
+    $dialog.FileName = 'tts-activity-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt'
+    if ($dialog.ShowDialog($script:Ui.Window)) {
+        [System.IO.File]::WriteAllText($dialog.FileName, $script:Ui.C.LogOutput.Text, (New-Object System.Text.UTF8Encoding($false)))
+        Write-GuiLog "Activity log exported to $($dialog.FileName)"
+    }
+}
+
+function Invoke-GuiAction {
+    # Runs a handler and reports any error in the log instead of crashing the window
+    param([scriptblock]$Action)
+    try { & $Action } catch {
+        Write-GuiLog "Unexpected error: $($_.Exception.Message)" 'ERROR'
+        if (Get-Command -Name Add-ApplicationLog -ErrorAction SilentlyContinue) { Add-ApplicationLog -Module 'GUI' -Message $_.ScriptStackTrace -Level 'DEBUG' }
+    }
+}
+
+function Show-TTSMainWindow {
+    <#
+    .SYNOPSIS
+    Opens the main window and blocks until it is closed. Requires Windows, WPF and an STA thread.
+    .PARAMETER SettingsPath
+    Settings file (default: config.json next to StartTTS.ps1).
+    .PARAMETER LogPath
+    Application log used by background generation.
+    #>
+    param(
+        [string]$SettingsPath = (Get-TTSSettingsPath),
+        [string]$LogPath
+    )
+    if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'The window must run on an STA thread. Start PowerShell with -STA.' }
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+
+    $xamlPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'XAML/MainWindow.xaml'
+    $reader = [System.Xml.XmlReader]::Create($xamlPath)
+    try { $window = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Close() }
+
+    $names = @('HeaderTitle', 'SaveConfig', 'LoadConfig', 'ResetConfig', 'ProviderSelect', 'Configure', 'Connect', 'ConfigurationStatus',
+        'CredentialsStatus', 'VoiceOptionsPanel', 'AdvancedVoice', 'InputFile', 'BrowseInputButton', 'BulkMode', 'ImportCSV', 'OutputFile',
+        'BrowseOutputButton', 'FileTypeSelect', 'TextInput', 'GenerateSpeech', 'CancelGeneration', 'ProgressBar', 'ProgressStatus',
+        'APIStatus', 'LogOutput', 'ClearLog', 'ExportLog')
+    $controls = @{}
+    foreach ($name in $names) {
+        $control = $window.FindName($name)
+        if (-not $control) { throw "MainWindow.xaml has no control named $name" }
+        $controls[$name] = $control
+    }
+
+    $script:Ui = @{
+        Window       = $window
+        C            = $controls
+        Settings     = $null
+        SettingsPath = $SettingsPath
+        LogPath      = $LogPath
+        Provider     = $null
+        ProviderName = $null
+        OptionCombos = @()
+        FormatChoice = $null
+        SupportsAdvanced = $false
+        Job          = $null
+        Loading      = $false
+        Timer        = New-Object System.Windows.Threading.DispatcherTimer
+    }
+    $script:Ui.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $script:Ui.Timer.Add_Tick({ Invoke-GuiAction { Update-GuiGenerationProgress } })
+
+    # Providers
+    foreach ($row in (Get-AvailableProviders | Sort-Object DisplayName)) {
+        if ($row.Status -ne 'Loaded') { Write-GuiLog "Provider $($row.Name) could not be loaded: $($row.Error)" 'ERROR'; continue }
+        $item = New-Object System.Windows.Controls.ComboBoxItem
+        $item.Content = $row.DisplayName
+        $item.Tag = $row.Name
+        $item.ToolTip = $row.Description
+        [void]$controls.ProviderSelect.Items.Add($item)
+    }
+
+    $c = $controls
+    $c.ProviderSelect.Add_SelectionChanged({
+            if ($script:Ui.Loading -or -not $script:Ui.C.ProviderSelect.SelectedItem) { return }
+            Invoke-GuiAction { Select-GuiProvider -Name $script:Ui.C.ProviderSelect.SelectedItem.Tag }
+        })
+    $c.Configure.Add_Click({ Invoke-GuiAction { Invoke-GuiConfigure } })
+    $c.Connect.Add_Click({ Invoke-GuiAction { Invoke-GuiConnect } })
+    $c.AdvancedVoice.Add_Click({ Invoke-GuiAction { Invoke-GuiAdvanced } })
+    $c.BrowseInputButton.Add_Click({ Invoke-GuiAction { Invoke-GuiBrowseInput } })
+    $c.ImportCSV.Add_Click({ Invoke-GuiAction { Invoke-GuiCheckCsv } })
+    $c.BrowseOutputButton.Add_Click({ Invoke-GuiAction { Invoke-GuiBrowseOutput } })
+    $c.BulkMode.Add_Checked({ $script:Ui.C.TextInput.IsEnabled = $false })
+    $c.BulkMode.Add_Unchecked({ $script:Ui.C.TextInput.IsEnabled = $true })
+    $c.GenerateSpeech.Add_Click({ Invoke-GuiAction { Invoke-GuiGenerate } })
+    $c.CancelGeneration.Add_Click({ Invoke-GuiAction { Invoke-GuiCancel } })
+    $c.SaveConfig.Add_Click({ Invoke-GuiAction { Save-GuiSettings } })
+    $c.LoadConfig.Add_Click({ Invoke-GuiAction { Invoke-GuiLoad } })
+    $c.ResetConfig.Add_Click({ Invoke-GuiAction { Invoke-GuiReset } })
+    $c.ClearLog.Add_Click({ $script:Ui.C.LogOutput.Clear() })
+    $c.ExportLog.Add_Click({ Invoke-GuiAction { Invoke-GuiExportLog } })
+
+    $window.Add_PreviewKeyDown({
+            $e = $args[1]
+            $ctrl = ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) -ne 0
+            $key = $e.Key
+            if ($key -eq [System.Windows.Input.Key]::F5 -or ($ctrl -and $key -eq [System.Windows.Input.Key]::R)) { Invoke-GuiAction { Invoke-GuiGenerate }; $e.Handled = $true }
+            elseif ($ctrl -and $key -eq [System.Windows.Input.Key]::S) { Invoke-GuiAction { Save-GuiSettings }; $e.Handled = $true }
+            elseif ($ctrl -and $key -eq [System.Windows.Input.Key]::O) { Invoke-GuiAction { Invoke-GuiBrowseInput }; $e.Handled = $true }
+            elseif ($key -eq [System.Windows.Input.Key]::Escape -and $script:Ui.Job) { Invoke-GuiAction { Invoke-GuiCancel }; $e.Handled = $true }
+        })
+
+    $window.Add_Closing({
+            $e = $args[1]
+            if ($script:Ui.Job) {
+                $answer = [System.Windows.MessageBox]::Show($script:Ui.Window, 'Generation is still running. Stop it and close?', 'Close',
+                    [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Warning)
+                if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { $e.Cancel = $true; return }
+                Stop-TTSGenerationJob -Job $script:Ui.Job
+                $script:Ui.Timer.Stop()
+                [void](Complete-TTSGenerationJob -Job $script:Ui.Job -TimeoutSeconds 30)
+                $script:Ui.Job = $null
+            }
+            Invoke-GuiAction { Save-GuiSettings -Quiet }
+        })
+
+    # Settings (upgrading older files and encrypting plain-text keys on first run)
+    $settings = Read-TTSSettings -Path $SettingsPath
+    Set-GuiSettings -Settings $settings
+    if ($settings.NeedsSave -and (Test-TTSWindowsHost) -and (Test-Path -LiteralPath $SettingsPath)) {
+        Save-GuiSettings -Quiet
+        Write-GuiLog 'Settings file upgraded; API keys are now stored encrypted for your Windows account'
+    }
+    Write-GuiLog "Ready. $($c.ProviderSelect.Items.Count) provider(s) available."
+
+    [void]$window.ShowDialog()
+    $script:Ui.Timer.Stop()
+    $script:Ui = $null
+}
+
+#endregion
+
+Export-ModuleMember -Function @(
+    'ConvertTo-TTSOptionKey',
+    'Get-TTSVoiceOptionLists',
+    'Get-TTSFormatChoice',
+    'ConvertTo-TTSFileExtension',
+    'New-TTSGenerationRequest',
+    'Format-TTSLogLine',
+    'Show-TTSMainWindow'
+)

@@ -1,685 +1,278 @@
-﻿# Exported provider-specific optimisation settings
-$ProviderOptimisationSettings = @{
-	MinPoolSize = 2
-	MaxPoolSize = 8
-	ConnectionTimeout = 30
-}
-Export-ModuleMember -Variable 'ProviderOptimisationSettings'
-if (-not (Get-Module -Name 'Logging')) {
-	Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'modules\Logging.psm1')
-}
+﻿using module ..\Modules\TTSProviderBase.psm1
+# Amazon Polly text-to-speech provider
+# API: https://docs.aws.amazon.com/polly/latest/dg/API_SynthesizeSpeech.html
+# Requests are signed with AWS Signature Version 4; no AWS module is required.
 
-# Load required assemblies for GUI Dialogues
-Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+$script:PollyRegions = @(
+    'us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'ca-central-1', 'eu-west-1', 'eu-west-2', 'eu-west-3',
+    'eu-central-1', 'eu-north-1', 'eu-south-2', 'ap-south-1', 'ap-southeast-1', 'ap-southeast-2', 'ap-northeast-1',
+    'ap-northeast-2', 'af-south-1', 'sa-east-1'
+)
+$script:PollyDefaultVoices = @('Amy', 'Emma', 'Brian', 'Arthur', 'Joanna', 'Matthew', 'Ruth', 'Stephen', 'Olivia', 'Niamh', 'Lea', 'Vicki')
+$script:PollyFormats = [ordered]@{ 'mp3' = 'mp3'; 'ogg' = 'ogg_vorbis' }
+$script:PollyEngines = @('neural', 'generative', 'long-form', 'standard')
+$script:PollyVoiceCache = @{}
 
-function ApplyConfigurationToGUI {
-	
-	param(
-		[Parameter(Mandatory=$true)][hashtable]$Configuration,
-		[Parameter(Mandatory=$true)]$Window
-	)
-	if ($Window.AWS_AccessKey) { $Window.AWS_AccessKey.Text = $Configuration.AccessKey }
-	if ($Window.AWS_SecretKey) { $Window.AWS_SecretKey.Text = $Configuration.SecretKey }
-	if ($Window.AWS_SessionToken) { $Window.AWS_SessionToken.Text = $Configuration.SessionToken }
-	if ($Window.AWS_Region) { $Window.AWS_Region.Text = $Configuration.Region }
-}
-Export-ModuleMember -Function ApplyConfigurationToGUI
-function Test-AWSPollyCredentials {
-	param(
-		[hashtable]$Config
-	)
-	
-	# Validate AWS Access Key format (AKIA followed by 16 alphanumeric characters)
-	if (-not $Config.AccessKey -or $Config.AccessKey -notmatch '^AKIA[0-9A-Z]{16}$') {
-		Add-ApplicationLog -Module "AWSPolly" -Message "Invalid AWS Access Key format. Expected: AKIA followed by 16 characters. Got length: $($Config.AccessKey.Length)" -Level "WARNING"
-		return $false
-	}
-	
-	# Validate AWS Secret Key format (40 characters)
-	if (-not $Config.SecretKey -or $Config.SecretKey.Length -ne 40) {
-		Add-ApplicationLog -Module "AWSPolly" -Message "Invalid AWS Secret Key format. Expected 40 characters, got: $($Config.SecretKey.Length)" -Level "WARNING"
-		return $false
-	}
-	
-	# Comprehensive AWS region validation
-	$validRegions = @(
-		'us-east-1','us-east-2','us-west-1','us-west-2',
-		'af-south-1','ap-east-1','ap-south-1','ap-south-2',
-		'ap-northeast-1','ap-northeast-2','ap-northeast-3',
-		'ap-southeast-1','ap-southeast-2','ap-southeast-3','ap-southeast-4',
-		'ca-central-1','ca-west-1',
-		'eu-central-1','eu-central-2','eu-west-1','eu-west-2','eu-west-3',
-		'eu-south-1','eu-south-2','eu-north-1',
-		'il-central-1','me-south-1','me-central-1',
-		'sa-east-1','us-gov-east-1','us-gov-west-1'
-	)
-	
-	if (-not $Config.Region) {
-		Add-ApplicationLog -Module "AWSPolly" -Message "No region specified" -Level "WARNING"
-		return $false
-	}
-	
-	if ($validRegions -notcontains $Config.Region) {
-		Add-ApplicationLog -Module "AWSPolly" -Message "Invalid AWS region: $($Config.Region). Must be one of the supported AWS regions." -Level "WARNING"
-		return $false
-	}
-	
-	Add-ApplicationLog -Module "AWSPolly" -Message "AWS credentials validation passed for region: $($Config.Region)" -Level "INFO"
-	return $true
-}
-Export-ModuleMember -Function 'Test-AWSPollyCredentials', 'Get-AWSPollyProviderSetupFields', 'Get-AWSPollyVoiceOptions', 'Invoke-PollyTTS', 'Get-PollyCapabilities'
-
-function Get-AWSPollyVoiceOptions {
-	<#
-	.SYNOPSIS
-		Returns voice configuration options for AWS Polly TTS with dynamic voice retrieval
-	.DESCRIPTION
-		Fetches available voices from AWS Polly API and provides lists of supported languages,
-		formats, and quality levels. Note: AWS Polly requires AWS Signature Version 4 authentication,
-		which is complex for native REST calls. Currently returns comprehensive default list.
-	.PARAMETER AccessKey
-		Optional AWS Access Key ID for live validation. Requires SecretKey and Region.
-	.PARAMETER SecretKey
-		Optional AWS Secret Access Key for authentication.
-	.PARAMETER Region
-		Optional AWS region (e.g., 'us-east-1', 'eu-west-1'). Default is 'us-east-1'.
-	.PARAMETER UseCache
-		Whether to use cached results if available. Default is $true.
-	.OUTPUTS
-		Hashtable containing Voices, Languages, Formats, Quality arrays and Defaults hashtable
-	.NOTES
-		AWS Signature V4 implementation required for live API calls. Current implementation
-		provides comprehensive fallback voice list covering all major AWS Polly voices.
-	#>
-	
-	[CmdletBinding()]
-	param(
-		[Parameter(Mandatory=$false)]
-		[string]$AccessKey,
-		
-		[Parameter(Mandatory=$false)]
-		[string]$SecretKey,
-		
-		[Parameter(Mandatory=$false)]
-		[string]$Region = "us-east-1",
-		
-		[Parameter(Mandatory=$false)]
-		[bool]$UseCache = $true
-	)
-	
-	# Comprehensive fallback/default configuration covering all major Polly voices
-	$defaultOptions = @{
-		Voices = @(
-			# US English Neural
-			'Joanna', 'Matthew', 'Ivy', 'Justin', 'Kendra', 'Kimberly', 'Salli', 'Joey', 'Ruth', 'Stephen', 'Kevin', 'Danielle', 'Gregory', 'Aria',
-			# UK English
-			'Amy', 'Brian', 'Emma', 'Arthur',
-			# Australian English
-			'Nicole', 'Russell', 'Olivia',
-			# Indian English
-			'Raveena', 'Aditi', 'Kajal',
-			# South African English
-			'Ayanda',
-			# Welsh English
-			'Geraint',
-			# French
-			'Celine', 'Lea', 'Mathieu', 'Remi',
-			# Canadian French
-			'Chantal', 'Gabrielle', 'Liam',
-			# German
-			'Marlene', 'Vicki', 'Hans', 'Daniel',
-			# Spanish (EU)
-			'Conchita', 'Lucia', 'Sergio',
-			# Spanish (MX)
-			'Mia', 'Andres',
-			# Spanish (US)
-			'Lupe', 'Pedro',
-			# Italian
-			'Carla', 'Bianca', 'Giorgio', 'Adriano',
-			# Portuguese (BR)
-			'Camila', 'Vitoria', 'Ricardo', 'Thiago',
-			# Portuguese (EU)
-			'Ines', 'Cristiano',
-			# Japanese
-			'Mizuki', 'Takumi', 'Kazuha', 'Tomoko',
-			# Korean
-			'Seoyeon',
-			# Chinese (Mandarin)
-			'Zhiyu'
-		)
-		Languages = @('en-US','en-GB','en-AU','en-IN','fr-FR','de-DE','es-ES','it-IT','pt-BR','ja-JP','ko-KR','cmn-CN','ar-AE')
-		Formats = @('MP3','OGG Vorbis','PCM')
-		Quality = @('Neural','Standard','Long-form')
-		Defaults = @{ Voice = 'Joanna'; Language = 'en-US'; Format = 'MP3'; Quality = 'Neural' }
-		SupportsAdvanced = $true
-	}
-
-	# Session-level caching
-	if (-not $script:PollyVoiceOptionsCache) { $script:PollyVoiceOptionsCache = @{} }
-	$script:PollyVoiceOptionsCacheExpiry = 600
-
-	# If no credentials provided, return defaults
-	if (-not $AccessKey -or -not $SecretKey) {
-		Add-ApplicationLog -Module "AWSPolly" -Message "No AWS credentials provided, returning default voice options" -Level "DEBUG"
-		return $defaultOptions
-	}
-
-	$maskedKey = if ($AccessKey.Length -gt 8) { $AccessKey.Substring(0,4) + '...' + $AccessKey.Substring($AccessKey.Length-4,4) } else { '****' }
-	$cacheKey = "$AccessKey|$SecretKey|$Region"
-	$now = [DateTime]::UtcNow
-	if ($UseCache -and $script:PollyVoiceOptionsCache.ContainsKey($cacheKey)) {
-		$cached = $script:PollyVoiceOptionsCache[$cacheKey]
-		if ($now - $cached.Timestamp -lt [TimeSpan]::FromSeconds($script:PollyVoiceOptionsCacheExpiry)) {
-			Add-ApplicationLog -Module "AWSPolly" -Message "Returning cached Polly voice options for AccessKey: $maskedKey" -Level "DEBUG"
-			return $cached.Data
-		}
-	}
-
-	# TODO: AWS Polly requires AWS Signature Version 4 for authentication
-	# This requires:
-	# 1. Creating canonical request with sorted headers and hashed payload
-	# 2. Creating string to sign with scope (date, region, service)
-	# 3. Calculating signature using HMAC-SHA256 with derived signing key
-	# 4. Adding Authorisation header with signature
-	# Endpoint would be: https://polly.$Region.amazonaws.com/v1/voices
-	# For now, logging that live API not implemented and returning comprehensive defaults
-
-	try {
-		Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly live voice retrieval requires AWS Signature V4 implementation. Using comprehensive default voice list." -Level "INFO"
-		$script:PollyVoiceOptionsCache[$cacheKey] = @{ Data = $defaultOptions; Timestamp = $now }
-	} catch {
-		Add-ApplicationLog -Module "AWSPolly" -Message "Polly voice options retrieval failed: $($_.Exception.Message)" -Level "ERROR"
-	}
-	return $defaultOptions
-}
-Export-ModuleMember -Function 'Get-AWSPollyVoiceOptions'
-function Show-PollyProviderSetup {
-	param(
-		$Window,
-		$ConfigGrid,
-		$GuidanceText,
-		$GUI
-	)
-	$row0 = New-Object System.Windows.Controls.RowDefinition
-	$row0.Height = [System.Windows.GridLength]::new(0, [System.Windows.GridUnitType]::Auto)
-	$ConfigGrid.RowDefinitions.Add($row0)
-	$accessKeyLabel = New-Object System.Windows.Controls.TextBlock
-	$accessKeyLabel.Text = "Access Key:"
-	$accessKeyLabel.Foreground = "White"
-	$accessKeyLabel.Margin = "8"
-	[System.Windows.Controls.Grid]::SetRow($accessKeyLabel, 0)
-	[System.Windows.Controls.Grid]::SetColumn($accessKeyLabel, 0)
-	$ConfigGrid.Children.Add($accessKeyLabel) | Out-Null
-	$accessKeyBox = New-Object System.Windows.Controls.TextBox
-	$accessKeyBox.Text = if ($GUI.Window.AWS_AccessKey.Text) { $GUI.Window.AWS_AccessKey.Text } else { "" }
-	$accessKeyBox.Margin = "8"
-	[System.Windows.Controls.Grid]::SetRow($accessKeyBox, 0)
-	[System.Windows.Controls.Grid]::SetColumn($accessKeyBox, 1)
-	$ConfigGrid.Children.Add($accessKeyBox) | Out-Null
-	$secretKeyLabel = New-Object System.Windows.Controls.TextBlock
-	$secretKeyLabel.Text = "Secret Key:"
-	$secretKeyLabel.Foreground = "White"
-	$secretKeyLabel.Margin = "8"
-	[System.Windows.Controls.Grid]::SetRow($secretKeyLabel, 0)
-	[System.Windows.Controls.Grid]::SetColumn($secretKeyLabel, 2)
-	$ConfigGrid.Children.Add($secretKeyLabel) | Out-Null
-	$secretKeyBox = New-Object System.Windows.Controls.TextBox
-	$secretKeyBox.Text = if ($GUI.Window.AWS_SecretKey.Text) { $GUI.Window.AWS_SecretKey.Text } else { "" }
-	$secretKeyBox.Margin = "8"
-	[System.Windows.Controls.Grid]::SetRow($secretKeyBox, 0)
-	[System.Windows.Controls.Grid]::SetColumn($secretKeyBox, 3)
-	$ConfigGrid.Children.Add($secretKeyBox) | Out-Null
-	$regionLabel = New-Object System.Windows.Controls.TextBlock
-	$regionLabel.Text = "Region:"
-	$regionLabel.Foreground = "White"
-	$regionLabel.Margin = "8"
-	[System.Windows.Controls.Grid]::SetRow($regionLabel, 1)
-	[System.Windows.Controls.Grid]::SetColumn($regionLabel, 0)
-	$ConfigGrid.Children.Add($regionLabel) | Out-Null
-	$regionBox = New-Object System.Windows.Controls.TextBox
-	$regionBox.Text = if ($GUI.Window.AWS_Region.SelectedItem) { $GUI.Window.AWS_Region.SelectedItem.Content } else { "us-west-2" }
-	$regionBox.Margin = "8"
-	[System.Windows.Controls.Grid]::SetRow($regionBox, 1)
-	[System.Windows.Controls.Grid]::SetColumn($regionBox, 1)
-	$ConfigGrid.Children.Add($regionBox) | Out-Null
-	$GuidanceText.Text = "Enter your AWS Polly Access Key, Secret Key, and Region. See docs/providers/AWS Polly.md for details."
-	$Window.SaveAndClose.add_Click{
-		$GUI.Window.AWS_AccessKey.Text = $accessKeyBox.Text
-		$GUI.Window.AWS_SecretKey.Text = $secretKeyBox.Text
-		$GUI.Window.AWS_Region.SelectedItem = $regionBox.Text
-		Add-ApplicationLog -Module "AWSPolly" -Message "Amazon Polly setup saved" -Level "INFO"
-		$Window.DialogueueueueueueResult = $true
-		$Window.Close()
-	}
-}
-Export-ModuleMember -Function 'Show-PollyProviderSetup'
-
-class TTSProvider {
-	[string] $Name
-	[hashtable] $Capabilities
-	[hashtable] $Configuration
-	TTSProvider() {
-		$this.Name = ''
-		$this.Capabilities = @{}
-		$this.Configuration = @{}
-	}
-	[hashtable] ProcessTTS([string]$text, [hashtable]$options) {
-	Add-ApplicationLog -Module "AWSPolly" -Message "PollyTTSProvider.ProcessTTS: Entry, text length $($text.Length)" -Level "DEBUG"
-		try {
-			# ...actual implementation...
-			Add-ApplicationLog -Module "AWSPolly" -Message "PollyTTSProvider.ProcessTTS: Success" -Level "INFO"
-			return @{ Success = $true }
-		} catch {
-			Add-ApplicationLog -Module "AWSPolly" -Message "PollyTTSProvider.ProcessTTS: Exception $($_.Exception.Message)" -Level "ERROR"
-			return @{ Success = $false; Error = $_.Exception.Message }
-		}
-	}
-	[array] GetAvailableVoices() {
-		if (-not $this.Configuration -or -not $this.Configuration.AccessKey) {
-			Add-ApplicationLog -Module "AWSPolly" -Message "Polly GetAvailableVoices: No config, returning empty list" -Level "DEBUG"
-			return @()
-		}
-		try {
-			# ...actual API call...
-			return @('Matthew') # Placeholder
-		} catch {
-			Add-ApplicationLog -Module "AWSPolly" -Message "Polly GetAvailableVoices: Exception $($_.Exception.Message)" -Level "ERROR"
-			return @()
-		}
-	}
-	[bool] ValidateConfiguration([hashtable]$config) {
-		throw "ValidateConfiguration method must be implemented by derived class"
-	}
-	[hashtable] GetCapabilities() {
-		return @{ MaxTextLength = 2000; SupportedFormats = @('mp3', 'wav'); Premium = $false }
-	}
-	[hashtable] ShowAdvancedVoiceDialog([hashtable]$CurrentConfig) {
-		try {
-			Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
-			$xamlPath = Join-Path $PSScriptRoot '..\..\XAML\AWSPollyAdvancedVoiceDialog.xaml'
-			$xamlContent = Get-Content $xamlPath -Raw
-			$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xamlContent))
-			$window = [System.Xml.XmlReader]::Load($reader)
-			$reader.Close()
-			
-			$rateSlider = $window.FindName("RateSlider")
-			$pitchSlider = $window.FindName("PitchSlider")
-			$ssmlCheck = $window.FindName("SSMLCheck")
-			$saveBtn = $window.FindName("SaveBtn")
-			$cancelBtn = $window.FindName("CancelBtn")
-			if ($CurrentConfig) {
-				if ($CurrentConfig["Rate"]) { $rateSlider.Value = [double]$CurrentConfig["Rate"] }
-				if ($CurrentConfig["Pitch"]) { $pitchSlider.Value = [double]$CurrentConfig["Pitch"] }
-				if ($CurrentConfig["SSML"] -ne $null) { $ssmlCheck.IsChecked = [bool]$CurrentConfig["SSML"] }
-			}
-			$window.Tag = $null
-			$saveBtn.Add_Click({
-				$window.Tag = @{
-					Rate = [math]::Round($rateSlider.Value, 2)
-					Pitch = [math]::Round($pitchSlider.Value, 0)
-					SSML = $ssmlCheck.IsChecked
-					Success = $true
-				}
-				$window.DialogResult = $true
-				$window.Close()
-			}.GetNewClosure())
-			$cancelBtn.Add_Click({
-				$window.Tag = @{ Success = $false }
-				$window.DialogResult = $false
-				$window.Close()
-			}.GetNewClosure())
-			$window.ShowDialog() | Out-Null
-			if ($window.Tag -and $window.Tag.Success) {
-				return $window.Tag
-			} else {
-				return @{ Success = $false }
-			}
-		} catch {
-			Add-ApplicationLog -Module "AWSPolly" -Message "ShowAdvancedVoiceDialog error: $($_.Exception.Message)" -Level "ERROR"
-			return @{ Success = $false; Error = $_.Exception.Message }
-		}
-	}
+function Get-Sha256Hex {
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][byte[]]$Bytes)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return (-join ($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString('x2') })) } finally { $sha.Dispose() }
 }
 
-class PollyTTSProvider : TTSProvider {
-	PollyTTSProvider([hashtable]$config = $null) {
-		if ($null -eq $config) { $config = @{} }
-	$this.Name = "AWS Polly"
-	$this.Configuration = $config
-	$this.Capabilities = @{
-			MaxTextLength = 3000
-			SupportedFormats = @("mp3", "ogg_vorbis", "pcm")
-		}
-	}
-	[hashtable] ProcessTTS([string]$text, [hashtable]$options) {
-		try {
-			if (-not $options.AccessKey -or -not $options.SecretKey -or -not $options.Region) {
-				Add-ApplicationLog -Module "AWSPolly" -Message "PollyTTSProvider: Missing AWS credentials or region in options." -Level "ERROR"
-				throw "Missing AWS credentials or region."
-			}
-			return Invoke-PollyTTS @options
-		} catch {
-			Add-ApplicationLog -Module "AWSPolly" -Message "PollyTTSProvider.ProcessTTS error: $($_.Exception.Message)" -Level "ERROR"
-			return @{ Success = $false; ErrorMessage = $_.Exception.Message }
-		}
-	}
-	[array] GetAvailableVoices() {
-		try {
-			$accessKey = $this.Configuration["AccessKey"]
-			$secretKey = $this.Configuration["SecretKey"]
-			$region = $this.Configuration["Region"]
-			# If not present in config, try environment variables
-			if (-not $accessKey) { $accessKey = $env:AWS_POLLY_ACCESS_KEY }
-			if (-not $secretKey) { $secretKey = $env:AWS_POLLY_SECRET_KEY }
-			if (-not $region) { $region = $env:AWS_POLLY_REGION }
-			if (-not $accessKey -or -not $secretKey -or -not $region) {
-				Add-ApplicationLog -Module "AWSPolly" -Message "Polly GetAvailableVoices: No config or env vars, returning demo voices" -Level "DEBUG"
-				return @('Joanna', 'Matthew', 'Amy')
-			}
-			$endpoint = "https://polly.$region.amazonaws.com/v1/voices"
-			$date = (Get-Date -Format "yyyyMMddTHHmmssZ")
-			$service = "polly"
-			$host = "polly.$region.amazonaws.com"
-			$amzDate = (Get-Date -Format "yyyyMMddTHHmmssZ")
-			$dateStamp = (Get-Date -Format "yyyyMMdd")
-			$canonicalUri = "/v1/voices"
-			$canonicalQueryString = ""
-			$canonicalHeaders = "host:$host`n" + "x-amz-date:$amzDate`n"
-			$signedHeaders = "host;x-amz-date"
-			$payloadHash = ("" | ConvertTo-Json | Get-FileHash -Algorithm SHA256).Hash.ToLower()
-			$algorithm = "AWS4-HMAC-SHA256"
-			$credentialScope = "$dateStamp/$region/$service/aws4_request"
-			$canonicalRequest = "GET`n$canonicalUri`n$canonicalQueryString`n$canonicalHeaders`n$signedHeaders`n$payloadHash"
-			$stringToSign = "$algorithm`n$amzDate`n$credentialScope`n" + (([System.Text.Encoding]::UTF8.GetBytes($canonicalRequest) | Get-FileHash -Algorithm SHA256).Hash.ToLower())
-			function GetSignatureKey($key, $dateStamp, $regionName, $serviceName) {
-				$kDate = [System.Text.Encoding]::UTF8.GetBytes($dateStamp)
-				$kRegion = [System.Text.Encoding]::UTF8.GetBytes($regionName)
-				$kService = [System.Text.Encoding]::UTF8.GetBytes($serviceName)
-				$kSigning = [System.Text.Encoding]::UTF8.GetBytes("aws4_request")
-				$kSecret = [System.Text.Encoding]::UTF8.GetBytes("AWS4" + $key)
-				$hmac = New-Object System.Security.Cryptography.HMACSHA256($kSecret)
-				$kDate = $hmac.ComputeHash($kDate)
-				$hmac = New-Object System.Security.Cryptography.HMACSHA256($kDate)
-				$kRegion = $hmac.ComputeHash($kRegion)
-				$hmac = New-Object System.Security.Cryptography.HMACSHA256($kRegion)
-				$kService = $hmac.ComputeHash($kService)
-				$hmac = New-Object System.Security.Cryptography.HMACSHA256($kService)
-				$kSigning = $hmac.ComputeHash($kSigning)
-				return $kSigning
-			}
-			$signingKey = GetSignatureKey $secretKey $dateStamp $region $service
-			$signature = (New-Object System.Security.Cryptography.HMACSHA256($signingKey)).ComputeHash([System.Text.Encoding]::UTF8.GetBytes($stringToSign))
-			$signatureHex = ($signature | ForEach-Object { $_.ToString("x2") }) -join ""
-			$authorisationHeader = "$algorithm Credential=$accessKey/$credentialScope, SignedHeaders=$signedHeaders, Signature=$signatureHex"
-			$headers = @{
-				"authorisation" = $authorisationHeader
-				"x-amz-date" = $amzDate
-			}
-			try {
-				$response = Invoke-RestMethod -Uri $endpoint -Method Get -Headers $headers -TimeoutSec 10
-				if ($response.voices) {
-					return $response.voices | ForEach-Object { $_.Name }
-				} else {
-					return @('Joanna', 'Matthew', 'Amy')
-				}
-			} catch {
-				Add-ApplicationLog -Module "AWSPolly" -Message "Polly GetAvailableVoices: Exception $($_.Exception.Message)" -Level "ERROR"
-				return @('Joanna', 'Matthew', 'Amy')
-			}
-		} catch {
-			Add-ApplicationLog -Module "AWSPolly" -Message "PollyTTSProvider.GetAvailableVoices error: $($_.Exception.Message)" -Level "ERROR"
-			return @()
-		}
-	}
-	[bool] ValidateConfiguration([hashtable]$config) {
-		return Test-AWSPollyCredentials $config
-	}
-	
-	[hashtable] ShowConfigurationDialog([hashtable]$currentConfig) {
-		# Create AWS Polly configuration Dialogue
-		try {
-			$xamlPath = Join-Path $PSScriptRoot '..\XAML\AWSPollyConfigurationDialog.xaml'
-			$xaml = Get-Content $xamlPath -Raw	
-			$reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xaml))
-			$xamlReaderType = 'Windows.Markup.XamlReader' -as [type]
-			$window = $xamlReaderType::Load($reader)
-			$reader.Close()
-			
-			# Get controls
-			$accessKeyBox = $window.FindName("AccessKeyBox")
-			$secretKeyBox = $window.FindName("SecretKeyBox")
-			$regionCombo = $window.FindName("RegionCombo")
-			$testBtn = $window.FindName("TestConnectionBtn")
-			$testStatus = $window.FindName("TestStatus")
-			$saveBtn = $window.FindName("SaveButton")
-			$cancelBtn = $window.FindName("CancelButton")
-			
-		# Populate regions - comprehensive AWS region list with descriptions
-		$regions = @(
-			@{ Id = 'us-east-1'; Name = 'US East - N. Virginia' },
-			@{ Id = 'us-east-2'; Name = 'US East - Ohio' },
-			@{ Id = 'us-west-1'; Name = 'US West - N. California' },
-			@{ Id = 'us-west-2'; Name = 'US West - Oregon' },
-			@{ Id = 'af-south-1'; Name = 'Africa - Cape Town' },
-			@{ Id = 'ap-east-1'; Name = 'Asia Pacific - Hong Kong' },
-			@{ Id = 'ap-south-1'; Name = 'Asia Pacific - Mumbai' },
-			@{ Id = 'ap-south-2'; Name = 'Asia Pacific - Hyderabad' },
-			@{ Id = 'ap-northeast-1'; Name = 'Asia Pacific - Tokyo' },
-			@{ Id = 'ap-northeast-2'; Name = 'Asia Pacific - Seoul' },
-			@{ Id = 'ap-northeast-3'; Name = 'Asia Pacific - Osaka' },
-			@{ Id = 'ap-southeast-1'; Name = 'Asia Pacific - Singapore' },
-			@{ Id = 'ap-southeast-2'; Name = 'Asia Pacific - Sydney' },
-			@{ Id = 'ap-southeast-3'; Name = 'Asia Pacific - Jakarta' },
-			@{ Id = 'ap-southeast-4'; Name = 'Asia Pacific - Melbourne' },
-			@{ Id = 'ca-central-1'; Name = 'Canada - Central' },
-			@{ Id = 'ca-west-1'; Name = 'Canada - Calgary' },
-			@{ Id = 'eu-central-1'; Name = 'Europe - Frankfurt' },
-			@{ Id = 'eu-central-2'; Name = 'Europe - Zurich' },
-			@{ Id = 'eu-west-1'; Name = 'Europe - Ireland' },
-			@{ Id = 'eu-west-2'; Name = 'Europe - London' },
-			@{ Id = 'eu-west-3'; Name = 'Europe - Paris' },
-			@{ Id = 'eu-south-1'; Name = 'Europe - Milan' },
-			@{ Id = 'eu-south-2'; Name = 'Europe - Spain' },
-			@{ Id = 'eu-north-1'; Name = 'Europe - Stockholm' },
-			@{ Id = 'il-central-1'; Name = 'Israel - Tel Aviv' },
-			@{ Id = 'me-south-1'; Name = 'Middle East - Bahrain' },
-			@{ Id = 'me-central-1'; Name = 'Middle East - UAE' },
-			@{ Id = 'sa-east-1'; Name = 'South America - Sao Paulo' },
-			@{ Id = 'us-gov-east-1'; Name = 'AWS GovCloud - US East' },
-			@{ Id = 'us-gov-west-1'; Name = 'AWS GovCloud - US West' }
-		)
-		foreach ($region in $regions) {
-			$comboBoxItemType = 'System.Windows.Controls.ComboBoxItem' -as [type]
-			$item = $comboBoxItemType::new()
-			$item.Content = "$($region.Id) ($($region.Name))"
-			$item.Tag = $region.Id
-			$regionCombo.Items.Add($item) | Out-Null
-		}			# Load current values
-			if ($currentConfig -and $currentConfig.AccessKey) {
-				$accessKeyBox.Text = $currentConfig.AccessKey
-			}
-			if ($currentConfig -and $currentConfig.SecretKey) {
-				$secretKeyBox.Password = $currentConfig.SecretKey
-			}
-			if ($currentConfig -and $currentConfig.Region) {
-				# Find ComboBoxItem with matching Tag
-				$matchingItem = $regionCombo.Items | Where-Object { $_.Tag -eq $currentConfig.Region }
-				if ($matchingItem) {
-					$regionCombo.SelectedItem = $matchingItem
-				} else {
-					# Default to eu-west-2
-					$defaultItem = $regionCombo.Items | Where-Object { $_.Tag -eq 'eu-west-2' }
-					if ($defaultItem) {
-						$regionCombo.SelectedItem = $defaultItem
-					} else {
-						$regionCombo.SelectedIndex = 0
-					}
-				}
-			} else {
-				# Default to eu-west-2
-				$defaultItem = $regionCombo.Items | Where-Object { $_.Tag -eq 'eu-west-2' }
-				if ($defaultItem) {
-					$regionCombo.SelectedItem = $defaultItem
-				} else {
-					$regionCombo.SelectedIndex = 0
-				}
-			}
-			
-			# Test Connection handler
-			$testBtn.add_Click({
-				$testStatus.Text = "Testing..."
-				$testStatus.Foreground = "#FFFFFF00"
-				
-				$accessKey = $accessKeyBox.Text
-				$secretKey = $secretKeyBox.Password
-				$selectedItem = $regionCombo.SelectedItem
-				$region = if ($selectedItem -and $selectedItem.Tag) { $selectedItem.Tag } else { "us-east-1" }
-				
-				Add-ApplicationLog -Module "AWSPolly" -Message "Test Connection clicked - AccessKey length: $($accessKey.Length), Region: $region" -Level "INFO"
-				
-				if ([string]::IsNullOrWhiteSpace($accessKey) -or [string]::IsNullOrWhiteSpace($secretKey)) {
-					$testStatus.Text = "❌ Enter credentials"
-					$testStatus.Foreground = "#FFFF0000"
-					return
-				}
-				
-				$testResult = Test-AWSPollyCredentials -Config @{ AccessKey = $accessKey; SecretKey = $secretKey; Region = $region }
-				Add-ApplicationLog -Module "AWSPolly" -Message "Test result: $testResult" -Level "INFO"
-				
-				if ($testResult) {
-					$testStatus.Text = "✓ Credentials Valid!"
-					$testStatus.Foreground = "#FF28A745"
-				} else {
-					$testStatus.Text = "❌ Invalid Credentials"
-					$testStatus.Foreground = "#FFFF0000"
-				}
-			}.GetNewClosure())
-			
-			# Save handler
-			$saveBtn.add_Click({
-				$accessKey = $accessKeyBox.Text
-				$secretKey = $secretKeyBox.Password
-				$selectedItem = $regionCombo.SelectedItem
-				$region = if ($selectedItem -and $selectedItem.Tag) { $selectedItem.Tag } else { "us-east-1" }
-				
-				if ([string]::IsNullOrWhiteSpace($accessKey) -or [string]::IsNullOrWhiteSpace($secretKey)) {
-					$msgBoxType = 'System.Windows.MessageBox' -as [type]
-					$msgBoxType::Show("Please enter both Access Key and Secret Key", "Validation Error", 0, 48)
-					return
-				}
-				
-				$window.Tag = @{
-					Success = $true
-					AccessKey = $accessKey
-					SecretKey = $secretKey
-					Region = $region
-				}
-				$window.DialogueResult = $true
-				$window.Close()
-			}.GetNewClosure())
-			
-			# Cancel handler
-			$cancelBtn.add_Click({
-				$window.Tag = @{ Success = $false }
-				$window.DialogueResult = $false
-				$window.Close()
-			}.GetNewClosure())
-			
-			Add-ApplicationLog -Module "AWSPolly" -Message "Showing AWS Polly configuration Dialogue" -Level "INFO"
-			$result = $window.ShowDialog()
-			
-			if ($window.Tag -and $window.Tag.Success) {
-				Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly configuration saved" -Level "INFO"
-				return $window.Tag
-			} else {
-				Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly configuration Cancelled" -Level "INFO"
-				return @{ Success = $false }
-			}
-		} catch {
-			Add-ApplicationLog -Module "AWSPolly" -Message "Error showing AWS Polly Dialogue: $($_.Exception.Message)" -Level "ERROR"
-			return @{ Success = $false; Error = $_.Exception.Message }
-		}
-	}
-	
-	[hashtable] GetCapabilities() {
-		return $this.Capabilities
-	}
+function Get-HmacSha256 {
+    param([Parameter(Mandatory = $true)][byte[]]$Key, [Parameter(Mandatory = $true)][string]$Data)
+    $hmac = New-Object System.Security.Cryptography.HMACSHA256 (, $Key)
+    try { return , $hmac.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Data)) } finally { $hmac.Dispose() }
 }
 
-function Invoke-PollyTTS {
-    param(
-        [Parameter(Mandatory=$true)][string]$Text,
-        [Parameter(Mandatory=$true)][string]$AccessKey,
-        [Parameter(Mandatory=$true)][string]$SecretKey,
-        [Parameter(Mandatory=$true)][string]$Region,
-        [Parameter(Mandatory=$true)][string]$Voice,
-        [Parameter(Mandatory=$true)][string]$OutputPath,
-        [hashtable]$AdvancedOptions = @{}
-    )
-    try {
-        if ([string]::IsNullOrWhiteSpace($Text) -or $Text.Length -gt 3000) {
-            throw "Text must be between 1 and 3000 characters for AWS Polly"
-        }
-        # Use AWS Tools for PowerShell if available
-        if (Get-Command -Name 'Get-PollySynthesizeSpeech' -ErrorAction SilentlyContinue) {
-            $params = @{ VoiceId = $Voice; OutputFormat = $AdvancedOptions.Format ?? 'mp3'; Text = $Text; Engine = $AdvancedOptions.Quality ?? 'neural' }
-            $audio = Get-PollySynthesizeSpeech @params -Region $Region -AccessKey $AccessKey -SecretKey $SecretKey -ErrorAction Stop
-            [System.IO.File]::WriteAllBytes($OutputPath, $audio.AudioStream)
-            Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly TTS succeeded for $Voice" -Level "INFO"
-            return @{ Success = $true }
+function ConvertTo-AwsUriEncoded {
+    param([AllowEmptyString()][string]$Value)
+    # RFC 3986 unreserved characters stay; everything else is percent-encoded (upper-case hex)
+    $builder = New-Object System.Text.StringBuilder
+    foreach ($byte in [System.Text.Encoding]::UTF8.GetBytes($Value)) {
+        $c = [char]$byte
+        if (($c -ge 'A' -and $c -le 'Z') -or ($c -ge 'a' -and $c -le 'z') -or ($c -ge '0' -and $c -le '9') -or '-_.~'.Contains([string]$c)) {
+            [void]$builder.Append($c)
         } else {
-            throw "AWS Tools for PowerShell not installed. Please install AWSPowerShell.NetCore."
+            [void]$builder.Append('%' + $byte.ToString('X2'))
         }
-    } catch {
-        Add-ApplicationLog -Module "AWSPolly" -Message "AWS Polly TTS failed: $($_.Exception.Message)" -Level "ERROR"
-        $placeholderContent = "AWS Polly TTS fallback - API error occurred`nText: $Text`nVoice: $Voice"
-        Set-Content -Path $OutputPath -Value $placeholderContent -Encoding UTF8
-        return @{ Success = $false; Error = $_.Exception.Message; Message = "Using fallback due to API error" }
+    }
+    return $builder.ToString()
+}
+
+function New-AwsSigV4Headers {
+    <#
+    .SYNOPSIS
+    Returns the headers (Authorization, X-Amz-Date, ...) for an AWS Signature Version 4 request.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('GET', 'POST')][string]$Method,
+        [Parameter(Mandatory = $true)][Uri]$Uri,
+        [Parameter(Mandatory = $true)][string]$Region,
+        [Parameter(Mandatory = $true)][string]$Service,
+        [Parameter(Mandatory = $true)][string]$AccessKey,
+        [Parameter(Mandatory = $true)][string]$SecretKey,
+        [string]$SessionToken,
+        [AllowEmptyCollection()][byte[]]$Body = @(),
+        [hashtable]$Headers = @{},
+        [datetime]$Timestamp = [datetime]::UtcNow
+    )
+    $amzDate = $Timestamp.ToUniversalTime().ToString('yyyyMMddTHHmmssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+    $dateStamp = $amzDate.Substring(0, 8)
+    $payloadHash = Get-Sha256Hex -Bytes $Body
+
+    $allHeaders = @{}
+    foreach ($key in $Headers.Keys) { $allHeaders[$key.ToLowerInvariant()] = ([string]$Headers[$key]).Trim() }
+    $allHeaders['host'] = $Uri.Authority
+    $allHeaders['x-amz-date'] = $amzDate
+    if ($SessionToken) { $allHeaders['x-amz-security-token'] = $SessionToken }
+
+    $sortedNames = @($allHeaders.Keys | Sort-Object { $_ } -CaseSensitive)
+    $canonicalHeaders = ($sortedNames | ForEach-Object { "$($_):$($allHeaders[$_])`n" }) -join ''
+    $signedHeaders = $sortedNames -join ';'
+
+    $path = $Uri.AbsolutePath
+    if (-not $path) { $path = '/' }
+    $canonicalPath = (($path -split '/') | ForEach-Object { ConvertTo-AwsUriEncoded ([Uri]::UnescapeDataString($_)) }) -join '/'
+
+    $query = $Uri.Query.TrimStart('?')
+    $canonicalQuery = ''
+    if ($query) {
+        $pairs = foreach ($part in ($query -split '&')) {
+            $kv = $part -split '=', 2
+            $name = ConvertTo-AwsUriEncoded ([Uri]::UnescapeDataString($kv[0]))
+            $value = if ($kv.Count -gt 1) { ConvertTo-AwsUriEncoded ([Uri]::UnescapeDataString($kv[1])) } else { '' }
+            "$name=$value"
+        }
+        $canonicalQuery = ($pairs | Sort-Object -CaseSensitive) -join '&'
+    }
+
+    $canonicalRequest = "$Method`n$canonicalPath`n$canonicalQuery`n$canonicalHeaders`n$signedHeaders`n$payloadHash"
+    $scope = "$dateStamp/$Region/$Service/aws4_request"
+    $stringToSign = "AWS4-HMAC-SHA256`n$amzDate`n$scope`n$(Get-Sha256Hex -Bytes ([System.Text.Encoding]::UTF8.GetBytes($canonicalRequest)))"
+
+    $kDate = Get-HmacSha256 -Key ([System.Text.Encoding]::UTF8.GetBytes("AWS4$SecretKey")) -Data $dateStamp
+    $kRegion = Get-HmacSha256 -Key $kDate -Data $Region
+    $kService = Get-HmacSha256 -Key $kRegion -Data $Service
+    $kSigning = Get-HmacSha256 -Key $kService -Data 'aws4_request'
+    $signature = -join ((Get-HmacSha256 -Key $kSigning -Data $stringToSign) | ForEach-Object { $_.ToString('x2') })
+
+    $result = @{
+        'Authorization'        = "AWS4-HMAC-SHA256 Credential=$AccessKey/$scope, SignedHeaders=$signedHeaders, Signature=$signature"
+        'X-Amz-Date'           = $amzDate
+    }
+    if ($SessionToken) { $result['X-Amz-Security-Token'] = $SessionToken }
+    return $result
+}
+
+function Get-PollyCredentials {
+    param([hashtable]$Settings = @{})
+    $access = $Settings['AccessKey']
+    if (-not $access) { $access = $Settings['AccessKeyId'] }
+    $secret = $Settings['SecretKey']
+    if (-not $secret) { $secret = $Settings['SecretAccessKey'] }
+    $region = if ($Settings['Region']) { [string]$Settings['Region'] } else { 'eu-west-2' }
+    return @{ AccessKey = [string]$access; SecretKey = [string]$secret; SessionToken = [string]$Settings['SessionToken']; Region = $region.Trim().ToLowerInvariant() }
+}
+
+function Invoke-PollyRequest {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Settings,
+        [Parameter(Mandatory = $true)][ValidateSet('GET', 'POST')][string]$Method,
+        [Parameter(Mandatory = $true)][string]$PathAndQuery,
+        [byte[]]$Body = $null,
+        [int]$MaxRetries = 3,
+        [int]$TimeoutSec = 60
+    )
+    $credentials = Get-PollyCredentials -Settings $Settings
+    $uri = [Uri]"https://polly.$($credentials.Region).amazonaws.com$PathAndQuery"
+    $bodyBytes = if ($Body) { $Body } else { [byte[]]@() }
+    $signedHeaders = @{}
+    if ($Body) { $signedHeaders['content-type'] = 'application/json' }
+    $authHeaders = New-AwsSigV4Headers -Method $Method -Uri $uri -Region $credentials.Region -Service 'polly' `
+        -AccessKey $credentials.AccessKey -SecretKey $credentials.SecretKey -SessionToken $credentials.SessionToken -Body $bodyBytes -Headers $signedHeaders
+    $params = @{ Provider = 'AWSPolly'; Method = $Method; Uri = $uri.AbsoluteUri; Headers = $authHeaders; MaxRetries = $MaxRetries; TimeoutSec = $TimeoutSec }
+    if ($Body) { $params.Body = $Body; $params.ContentType = 'application/json' }
+    return Invoke-TTSHttpRequest @params
+}
+
+function New-PollySpeechRequest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Text,
+        [Parameter(Mandatory = $true)][hashtable]$Settings
+    )
+    $voice = if ($Settings['Voice']) { [string]$Settings['Voice'] } else { 'Amy' }
+    $engine = if ($Settings['Engine']) { ([string]$Settings['Engine']).ToLowerInvariant() } else { 'neural' }
+    $format = if ($Settings['Format']) { ([string]$Settings['Format']).ToLowerInvariant() } else { 'mp3' }
+    $outputFormat = if ($script:PollyFormats.Contains($format)) { $script:PollyFormats[$format] } else { 'mp3' }
+
+    $textType = 'text'
+    $content = $Text
+    $isSsml = [bool]$Settings['EnableSSML'] -and $Text.TrimStart().StartsWith('<speak')
+    $rate = if ($Settings['Rate']) { [double]$Settings['Rate'] } else { 1.0 }
+    $pitch = if ($Settings['Pitch'] -and $engine -eq 'standard') { [double]$Settings['Pitch'] } else { 0 }
+    if ($isSsml) {
+        $textType = 'ssml'
+    } elseif ([math]::Abs($rate - 1.0) -gt 0.001 -or [math]::Abs($pitch) -gt 0.001) {
+        $attributes = @()
+        if ([math]::Abs($rate - 1.0) -gt 0.001) { $attributes += "rate=""$([int][math]::Round($rate * 100))%""" }
+        if ([math]::Abs($pitch) -gt 0.001) {
+            $sign = if ($pitch -gt 0) { '+' } else { '' }
+            $attributes += "pitch=""$sign$([int][math]::Round($pitch))%"""
+        }
+        $content = "<speak><prosody $($attributes -join ' ')>$(ConvertTo-TTSXmlText $Text)</prosody></speak>"
+        $textType = 'ssml'
+    }
+
+    $body = [ordered]@{ Engine = $engine; OutputFormat = $outputFormat; Text = $content; TextType = $textType; VoiceId = $voice }
+    if ($Settings['LanguageCode']) { $body.LanguageCode = [string]$Settings['LanguageCode'] }
+    return $body | ConvertTo-Json -Compress
+}
+
+function Invoke-PollySynthesis {
+    param(
+        [Parameter(Mandatory = $true)][string]$Text,
+        [Parameter(Mandatory = $true)][hashtable]$Settings
+    )
+    $body = New-PollySpeechRequest -Text $Text -Settings $Settings
+    $response = Invoke-PollyRequest -Settings $Settings -Method POST -PathAndQuery '/v1/speech' -Body ([System.Text.Encoding]::UTF8.GetBytes($body))
+    if ($response.ContentType -match 'json') { throw "Amazon Polly returned JSON instead of audio: $($response.Text)" }
+    return , ([byte[]]$response.Bytes)
+}
+
+class AWSPollyTTSProvider : TTSProvider {
+    AWSPollyTTSProvider() { $this.Init(@{}) }
+    AWSPollyTTSProvider([hashtable]$config) { $this.Init($config) }
+
+    hidden [void] Init([hashtable]$config) {
+        $this.Name = 'AWSPolly'
+        $this.DisplayName = 'Amazon Polly'
+        $this.Description = 'Amazon Polly neural, generative and standard voices'
+        $this.MaxTextLength = 2800   # 3,000 billed characters per request, leaving room for SSML
+        $this.SupportedFormats = @('mp3', 'ogg')
+        $this.SupportsSSML = $true
+        if ($config) { $this.Configuration = $config } else { $this.Configuration = @{} }
+    }
+
+    [string[]] GetRequiredKeys() { return @('AccessKey', 'SecretKey', 'Region') }
+
+    [hashtable] ValidateConfiguration([hashtable]$config) {
+        $credentials = Get-PollyCredentials -Settings $config
+        $errors = @()
+        if (-not $credentials.AccessKey) { $errors += 'AWS access key ID is required' }
+        if (-not $credentials.SecretKey) { $errors += 'AWS secret access key is required' }
+        if ($credentials.Region -notmatch '^[a-z]{2}(-[a-z]+)+-\d$') { $errors += "Region '$($credentials.Region)' is not a valid AWS region" }
+        return @{ IsValid = ($errors.Count -eq 0); Errors = $errors }
+    }
+
+    [object[]] GetConfigurationFields() {
+        return @(
+            @{ Key = 'AccessKey'; Control = 'AccessKeyIdBox'; Label = 'Access key ID'; Required = $true }
+            @{ Key = 'SecretKey'; Control = 'SecretAccessKeyBox'; Label = 'Secret access key'; Required = $true; Secret = $true }
+            @{ Key = 'Region'; Control = 'RegionCombo'; Label = 'Region'; Required = $true; Options = $script:PollyRegions; Default = 'eu-west-2' }
+            @{ Key = 'Voice'; Control = 'VoiceCombo'; Label = 'Voice'; Options = $script:PollyDefaultVoices; Default = 'Amy' }
+        )
+    }
+
+    [object[]] GetAdvancedFields() {
+        return @(
+            @{ Key = 'Rate'; Control = 'RateSlider'; Default = 1.0 }
+            @{ Key = 'Pitch'; Control = 'PitchSlider'; Default = 0 }
+            @{ Key = 'Format'; Control = 'FormatCombo'; Options = @($script:PollyFormats.Keys); Default = 'mp3' }
+        )
+    }
+
+    [bool] TestCredentials([hashtable]$config) {
+        if (-not $this.ValidateConfiguration($config).IsValid) { return $false }
+        try {
+            [void](Invoke-PollyRequest -Settings $config -Method GET -PathAndQuery '/v1/voices?Engine=neural' -MaxRetries 0 -TimeoutSec 15)
+            return $true
+        } catch {
+            Write-TTSProviderLog -Provider 'AWSPolly' -Level 'WARNING' -Message "Credential test failed: $($_.Exception.Message)"
+            return $false
+        }
+    }
+
+    [hashtable] GetVoiceOptions() {
+        $voices = $script:PollyDefaultVoices
+        if ($this.ValidateConfiguration($this.Configuration).IsValid) {
+            $region = (Get-PollyCredentials -Settings $this.Configuration).Region
+            try {
+                if (-not $script:PollyVoiceCache.ContainsKey($region)) {
+                    $response = Invoke-PollyRequest -Settings $this.Configuration -Method GET -PathAndQuery '/v1/voices?Engine=neural' -MaxRetries 1 -TimeoutSec 20
+                    $script:PollyVoiceCache[$region] = @($response.Json.Voices | ForEach-Object { $_.Id } | Sort-Object)
+                }
+                $voices = $script:PollyVoiceCache[$region]
+            } catch {
+                Write-TTSProviderLog -Provider 'AWSPolly' -Level 'WARNING' -Message "Could not load voice list, using defaults: $($_.Exception.Message)"
+            }
+        }
+        $defaultVoice = if ($this.Configuration['Voice']) { $this.Configuration['Voice'] } else { 'Amy' }
+        return @{
+            Voices           = @($voices)
+            Engines          = $script:PollyEngines
+            Formats          = @($script:PollyFormats.Keys)
+            Defaults         = @{ Voices = $defaultVoice; Engines = 'neural'; Formats = 'mp3' }
+            SupportsAdvanced = $true
+        }
+    }
+
+    [byte[]] SynthesiseChunk([string]$text, [hashtable]$settings) {
+        return Invoke-PollySynthesis -Text $text -Settings $settings
     }
 }
-Export-ModuleMember -Function 'Invoke-PollyTTS'
 
 function New-AWSPollyTTSProviderInstance {
-	<#
-	.SYNOPSIS
-	Factory function to create a PollyTTSProvider instance
-	#>
-	param([hashtable]$config = $null)
-	
-	return [PollyTTSProvider]::new($config)
+    param([hashtable]$Config = @{})
+    return [AWSPollyTTSProvider]::new($Config)
 }
-
-Export-ModuleMember -Function 'Invoke-PollyTTS', 'New-AWSPollyTTSProviderInstance'
 
 function Get-TTSProviderInfo {
-    [PSCustomObject]@{
+    return [PSCustomObject]@{
         Name        = 'AWSPolly'
-        DisplayName = 'AWS Polly'
-        Description = 'Amazon text-to-speech service'
-        SupportedFormats = @('mp3', 'ogg_vorbis', 'pcm')
-        SupportsAdvanced = $true
+        DisplayName = 'Amazon Polly'
+        Description = 'Amazon Polly neural, generative and standard voices'
     }
 }
-Export-ModuleMember -Function Get-TTSProviderInfo
 
-function Get-AWSPollyProviderSetupFields {
-    <#
-    .SYNOPSIS
-        Returns setup fields for AWS Polly provider configuration.
-    .DESCRIPTION
-        Provides a list of required fields for AWS Polly configuration dialogues.
-    #>
-    return @('AccessKey', 'SecretKey', 'Region')
-}
-
-function Get-PollyCapabilities {
-    <#
-    .SYNOPSIS
-        Returns capabilities for AWS Polly provider.
-    .DESCRIPTION
-        Provides a hashtable of supported features and formats for AWS Polly.
-    #>
-    return @{ MaxTextLength = 3000; SupportedFormats = @('mp3', 'ogg_vorbis', 'pcm'); SupportsAdvanced = $true }
-}
-
-Export-ModuleMember -Function 'Get-AWSPollyProviderSetupFields', 'Get-PollyCapabilities', 'ShowAdvancedVoiceDialog'
+Export-ModuleMember -Function 'New-AWSPollyTTSProviderInstance', 'Get-TTSProviderInfo', 'New-AwsSigV4Headers', 'New-PollySpeechRequest', 'Invoke-PollySynthesis'

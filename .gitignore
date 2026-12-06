@@ -1,19 +1,14 @@
-// Ignore the TESTING folder
-TESTING
-TESTING/*
+# Local working folders
+TESTING/
+SCRIPTS/
+OUTPUT/
+LOGS/
 
-// Ignore the SCRIPTS folder
-SCRIPTS
-SCRIPTS/*
-
-// Ignore the OUTPUT folder
-OUTPUT
-OUTPUT/*
-
-// Ignore the LOGS file/folder
-LOGS/*
+# Logs and generated reports
 *.log
+performance-report.json
+Tests/TestResults/
 
-// Ignore specific configuration and credential files
+# User configuration and credentials (never commit)
 config.json
 Credentials.txt

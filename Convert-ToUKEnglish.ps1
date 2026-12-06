@@ -160,10 +160,10 @@ foreach ($file in $filesToProcess) {
             # Pattern: word boundary, then our stem, then capture any word chars
             $pattern = "\b$([regex]::Escape($american))(\w+)\b"
             
-            $matches = [regex]::Matches($content, $pattern)
-            if ($matches.Count -gt 0) {
+            $found = [regex]::Matches($content, $pattern)
+            if ($found.Count -gt 0) {
                 $count = 0
-                foreach ($match in $matches) {
+                foreach ($match in $found) {
                     $fullWord = $match.Value
                     $suffix = $match.Groups[1].Value
                     $britishWord = $british + $suffix
@@ -193,10 +193,10 @@ foreach ($file in $filesToProcess) {
                 
                 if ($skipQuoted) {
                     # Find all matches and only replace those NOT in quotes
-                    $matches = [regex]::Matches($content, $pattern)
+                    $found = [regex]::Matches($content, $pattern)
                     $count = 0
                     
-                    foreach ($match in $matches) {
+                    foreach ($match in $found) {
                         $position = $match.Index
                         
                         # Check if this match is within quotes
@@ -235,8 +235,8 @@ foreach ($file in $filesToProcess) {
                     }
                 } else {
                     # Normal replacement for non-excluded words
-                    $matches = [regex]::Matches($content, $pattern)
-                    $count = $matches.Count
+                    $found = [regex]::Matches($content, $pattern)
+                    $count = $found.Count
                     $fileReplacements += $count
                     $content = $content -replace $pattern, $british
                     
