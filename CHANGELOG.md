@@ -1,4 +1,37 @@
-﻿# Changelog
+# Changelog
+
+## [v4.0.0] - Unreleased - Rebuild for reliability
+
+A full review and rebuild. The application now does one job, generating audio files from text or CSV scripts, and does it reliably.
+
+### Fixed
+- Five provider modules and the GUI module failed to load (syntax errors); every module now loads on Windows PowerShell 5.1 and PowerShell 7.
+- Generation from the window could never run (it used `Start-Job` with live objects). It now runs in a background runspace with live progress and Cancel.
+- Bulk CSV read the wrong column and wrote every row to the same file. Each row now becomes its own safely named file.
+- Providers had inconsistent, partly broken request code (wrong endpoints, missing headers, placeholder audio on failure). All seven were rebuilt on one base class and checked against each provider's current API.
+- API keys were stored in plain text, logged by the Azure provider, and sent in the URL for Google. Keys are now encrypted with DPAPI, masked in all logs and sent only in headers.
+- The test suite (35 tests) failed completely. It has been replaced by 240+ Pester 5 tests that run in CI.
+
+### Added
+- Long text is split at sentence boundaries and joined into a single file (WAV-aware).
+- Automatic retries with exponential back-off for timeouts, 429 and 5xx; authentication and billing errors stop a bulk run immediately.
+- Atomic file writes: a failure never leaves a partial audio file.
+- Option to skip files that already exist (`ExistingFiles: Skip`, `-SkipExisting`).
+- Command-line generation: `StartTTS.ps1 -Text` / `-InputFile`, with `-Provider`, `-Voice`, `-Format`, `-OutputPath` and `TTS_<PROVIDER>_<SETTING>` environment variables.
+- Voice, model and engine drop-downs built from each provider's live voice list after Connect.
+- Keyboard shortcuts: F5 / Ctrl+R generate, Esc cancel, Ctrl+S save, Ctrl+O choose CSV.
+- Windows CI on PowerShell 5.1 and 7, with PSScriptAnalyzer.
+
+### Changed
+- Settings are stored in a new `config.json` layout (version 4.0). Older files are upgraded automatically and any plain-text keys are encrypted.
+- Amazon Polly defaults to the London region (`eu-west-2`) and the neural engine; OpenAI defaults to `gpt-4o-mini-tts`.
+- Documentation rewritten to describe what the application actually does.
+
+### Removed
+- Twilio provider (Twilio has no text-to-speech file API) and the CloudPronouncer and VoiceForge guides (never implemented).
+- Unused modules: Configuration, Security, Validator, ErrorHandling, ErrorRecovery, CircuitBreaker, Optimisation, Performance, Utilities, TestFramework, ShowUIHelper and GUIv2.
+- `Default.json` with demo keys; `examples/config.example.json` shows the new layout.
+
 
 ## [v3.2.1] - 2025-11-23 - Provider Integration Complete
 
